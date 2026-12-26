@@ -20,6 +20,7 @@ where = ["src"]
 # Qt Designer 로 고치는 화면 파일. 빠지면 설치본에서 편집기가 안 열립니다.
 "syncnote.timetable" = ["*.ui"]
 "syncnote.alfred" = ["*.ui", "icons/*.svg"]
+"syncnote.admin_server" = ["static/*"]
 
 [tool.setuptools.package-dir]
 "" = "src"

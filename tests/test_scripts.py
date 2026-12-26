@@ -541,7 +541,7 @@ HAND_RUN = ("setup", "doctor", "timetable_edit", "set_password", "devices", "rec
             "vault_test_make", "vault_test_clean", "vault_rescue")
 SCHEDULED = ("record_schedule", "record_watch", "record_guard", "eclass_sync", "transcribe_run",
              "remote_ops", "update", "home_backup", "home_prune", "record_audio", "stream_schedule",
-             "activity_host")
+             "activity_host", "admin_server")
 
 
 @pytest.mark.parametrize("name", HAND_RUN)
@@ -619,8 +619,8 @@ def test_scheduled_scripts_install_tailscale_unattended_without_losing_exit_code
     lines = _bat_lines(name)
     i = next(k for k, ln in enumerate(lines) if ln.startswith(_TS_STEP_UNATTENDED))
     job = max(k for k, ln in enumerate(lines) if ln.startswith('"%PY%" -m syncnote'))
-    if name == "stream_schedule":
-        assert i < job, "송출 전에(없으면 송출이 안 됨)"
+    if name in ("stream_schedule", "admin_server"):
+        assert i < job, "작업 전에(Tailscale 이 없으면 송출·관리 서버가 안 됨)"
         return
     assert i == job + 1, "작업이 끝난 바로 다음 한 줄(녹화 시작을 늦추지 않고, update 가 파일을 바꿔도 안전)"
     assert lines[i] == _TS_STEP_UNATTENDED + " & call exit /b %%SN_TS_RC%%", "종료 코드 보존"

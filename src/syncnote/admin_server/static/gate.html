@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- 관리 서버 게이트(사용자 시안 gate.html 을 그대로 나눔: gate.css·gate.js). 문구·계약을 바꾸면 server.py 와 함께. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<title>sync-note 관리 서버</title>
+<link rel="stylesheet" href="/static/gate.css">
+</head>
+<body>
+<main>
+  <h1>sync-note 관리 서버</h1>
+  <p class="server" id="server">접속을 확인하고 있습니다…</p>
+
+  <ol id="gates" aria-label="접속 확인 3단계">
+    <li class="gate now" id="g-device">
+      <div class="head"><span class="badge" aria-hidden="true">1</span><h2>이 기기</h2><span class="sum" role="status">확인 중…</span></div>
+      <div id="device-fail" role="alert" hidden><p id="device-msg"></p><button class="again" type="button" id="retry">다시 확인</button></div>
+    </li>
+    <li class="gate" id="g-student">
+      <div class="head"><span class="badge" aria-hidden="true">2</span><h2>학번</h2><span class="sum"></span></div>
+      <form id="f-student" hidden novalidate>
+        <div><label for="sid">학번</label><input id="sid" name="student-id" inputmode="numeric" autocomplete="section-student username" autocapitalize="none" spellcheck="false" required></div>
+        <div><label for="spw">비밀번호</label><div class="pw"><input id="spw" name="student-password" type="password" autocomplete="section-student current-password" required><button type="button" aria-label="비밀번호 표시">표시</button></div></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="go" type="submit">다음</button>
+      </form>
+    </li>
+    <li class="gate" id="g-pc">
+      <div class="head"><span class="badge" aria-hidden="true">3</span><h2>PC 계정</h2><span class="sum"></span></div>
+      <form id="f-pc" hidden novalidate>
+        <div><label for="pcu">Windows 사용자명</label><input id="pcu" name="pc-user" autocomplete="section-pc username" autocapitalize="none" spellcheck="false" required></div>
+        <div><label for="pcp">비밀번호</label><div class="pw"><input id="pcp" name="pc-password" type="password" autocomplete="section-pc current-password" aria-describedby="pc-hint"><button type="button" aria-label="비밀번호 표시">표시</button></div>
+        <p class="hint" id="pc-hint">PIN이 아닌 계정 비밀번호입니다. 비밀번호가 없는 계정이면 비워 두세요.</p></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="go" type="submit">접속</button>
+      </form>
+    </li>
+  </ol>
+
+  <section id="home" hidden>
+    <nav class="apps" aria-label="관리 화면">
+      <a href="/alfred"><b>Alfred 관리</b><span>카메라 세션과 클라우드 녹화</span></a>
+      <a href="/timetable"><b>시간표 편집</b><span>수업 시간과 녹화 설정</span></a>
+    </nav>
+    <div class="foot"><span id="who"></span><button type="button" id="logout">로그아웃</button></div>
+  </section>
+</main>
+<script src="/static/gate.js" defer></script>
+</body>
+</html>
