@@ -13,6 +13,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 
 from ..logging_setup import get as get_logger
 
@@ -83,6 +84,18 @@ def _load_devices() -> list:
     if str(data.get("BackendState", "")) != "Running":
         raise tailnet.TailscaleError(f"Tailscale 상태: {data.get('BackendState')}")
     return tailnet.parse_devices(data)
+
+
+def allowed_in(path, section: str) -> list[str] | None:
+    """config.toml 의 [section] allowed_devices. 읽을 수 없거나 모양이 틀리면 None — 빈 목록은 '모든 기기' 라는 뜻이므로
+    틀린 값을 기본값(빈 목록)으로 바꿔 읽으면 문이 넓어짐."""
+    from .. import settings_schema
+
+    try:
+        got = settings_schema.current_values(settings_schema.decode(Path(path).read_bytes())[0]).get(f"{section}.allowed_devices", [])
+    except (OSError, ValueError):
+        return None
+    return list(got) if isinstance(got, list) and all(isinstance(x, str) for x in got) else None
 
 
 def check_device(ip: str, devices: DeviceList, *, allowed: list[str] | tuple = (),

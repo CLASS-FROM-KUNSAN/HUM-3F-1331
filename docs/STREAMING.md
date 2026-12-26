@@ -1,23 +1,23 @@
-# 실시간 오디오 송출 — Tailscale + GitHub 이슈
+# 실시간 소리·화면 송출 — Tailscale + GitHub 이슈
 
-PC 에서 나는 소리(또는 마이크)를 실시간으로 내보내고, **접속 토큰이 담긴
-링크를 받은 사람**만 듣게 합니다. 듣는 사람은 **Tailscale 앱이 없어도** 됩니다.
-Tailscale 은 송출하는 PC 에만 있으면 되고, `tailscale funnel` 이 그 PC 의
-오디오 서버를 HTTPS 링크로 엽니다. 링크가 생길 때마다 저장소 이슈로
-올라가므로, 듣는 사람은 이슈 알림만 보고 들어오면 됩니다.
+PC 에서 나는 소리(또는 마이크)와, 켜 두면 화면을 실시간으로 내보냅니다. **기기 → 학번 → Windows 계정**
+게이트를 모두 지난 접속만 듣고 볼 수 있습니다. 관리 서버와 같은 게이트이고, 상태는 따로입니다.
+주소는 같은 Tailscale 망 안에서만 열리고, 새로 생길 때마다 저장소 이슈로 올라갑니다.
 
 ```
-소리 ─▶ ffmpeg (mp3/aac) ─▶ 내장 오디오 서버 (127.0.0.1:8765, 토큰 검사)
+소리 ─▶ ffmpeg (mp3/aac) ─▶ 내장 서버 (127.0.0.1:8765, 게이트 확인)
+화면 ─▶ ffmpeg (MJPEG, 보는 사람이 있을 때만) ─┘
                                │
-                   tailscale funnel (HTTPS, 송출 PC 에서)
+                   tailscale serve (HTTPS, tailnet 안에서만)
                                │
-     https://<기기>.<tailnet>.ts.net/live?t=<토큰>  ──▶  GitHub 이슈
+     https://<기기>.<tailnet>.ts.net/  ──▶  GitHub 이슈
 ```
 
 ```sh
 python -m syncnote stream link       # 먼저: Tailscale 상태와 만들어질 링크 점검
 python -m syncnote stream start      # 송출 시작 (Ctrl+C 로 멈춤)
 python -m syncnote stream schedule   # 시간표대로 수업마다 송출
+python -m syncnote stream start --screen    # 화면도 같이
 python -m syncnote stream start --dry-run   # 이슈는 만들지 않고 내용만 출력
 python -m syncnote stream cleanup    # 강제 종료로 남은 tailscale serve/funnel 끄기
 ```
@@ -31,7 +31,7 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 1. **Tailscale** — 송출 PC 에만 필요합니다. pip 패키지가 아니라서
    `requirements.txt` 가 아니라 `scripts\setup.bat` 이 `winget` 으로 설치하고,
    설치·점검 창(setupcheck)이 빠졌는지 확인합니다. 설치 후 한 번 로그인
-   (`tailscale up`). **듣는 사람은 설치할 것이 없습니다.**
+   (`tailscale up`). 듣는 기기에도 Tailscale 앱이 있고 같은 tailnet 에 들어와 있어야 합니다.
 2. 관리 콘솔(DNS 탭)에서 **MagicDNS** 와 **HTTPS Certificates** 켜기.
    처음 `tailscale funnel` 을 쓰면 Funnel 허용 링크가 한 번 나옵니다 —
    열어서 허용하세요(tailnet 정책의 `funnel` 속성).
@@ -39,11 +39,74 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
    있어야 합니다(classic: `repo`, fine-grained: Issues read/write).
 4. `python -m syncnote stream link` 로 점검.
 
+5. **학번·비밀번호** — `scripts\set_password.bat` 으로 이 PC 에 저장돼 있어야 들어갈 수 있습니다.
+6. **인증 앱** — 경보가 켜지면 필요합니다. `scripts\doctor.bat` 이 등록합니다(관리 서버와 같은 앱).
+
+---
+
+## 게이트 — `[stream] auth`
+
+| 값 | 듣는 방법 | public 저장소 이슈 |
+|---|---|---|
+| `login` (기본) | 주소를 열고 아래 게이트를 모두 지남 | 올림. 주소에 비밀이 없음 |
+| `token` | 링크(`?t=…`)를 받은 사람은 누구나. VLC 로 들을 때 | 올리지 않음(`require_private_repo`) |
+
+| 순서 | 게이트 | 확인 방법 |
+|---|---|---|
+| ① | 이 기기 | 입력 없음. 접속 IP 를 이 PC 의 Tailscale 기기 목록과 맞춤. `allowed_devices` 를 적으면 그 기기만 |
+| ② | 학번·비밀번호 | 이 PC 에 저장된 eClass 값과 비교. 다른 사람의 학교 비밀번호는 받지도, 학교에 보내지도 않음 |
+| ③ | Windows 계정 | 이 PC 의 로컬 사용자. 비밀번호 없는 계정은 비워 두면 통과 |
+| ④ | 인증 앱 | **경보 중에만.** 듣고 있던 접속도 다시 확인 |
+
+확인 방법과 제한은 [관리 서버](ADMIN_SERVER.md)와 같은 코드입니다. 5번 틀리면 5분(다시 막힐 때마다 두 배, 최대 1시간),
+10분 안에 모두 합쳐 10번 틀리면 경보, 30분 쓰지 않거나 8시간이 지나면 처음부터. 듣고 있는 동안은 쓰는 것으로 봅니다.
+
+**관리 서버와 따로인 것**
+
+| | 중계 | 관리 서버 |
+|---|---|---|
+| 접속·쿠키 | 따로. 한쪽에 들어가 있어도 다른 쪽은 처음부터 | 따로 |
+| 틀린 횟수 | 따로. `admin_unlock.bat` 으로 되돌림. 송출을 다시 켜도 지워짐 | 따로. `admin_unlock.bat` 으로 되돌림 |
+| 경보·활동 기록 | `state/stream/` | `state/admin_server/` |
+| 끄기·침해 잠금 | 서로 영향 없음 | 서로 영향 없음 |
+| 허용 기기 | `[stream] allowed_devices` | `[admin_server] allowed_devices` |
+| 차단한 기기 | `state/stream/alarm.json` | `state/admin_server/alarm.json` |
+
+모두 이 PC 의 `scripts\admin_unlock.bat` 한 창에서 서버마다 따로 관리합니다([관리 서버](ADMIN_SERVER.md)).
+
+- 경보 끄기: 게이트를 다 지난 재생 페이지에서 **새** 인증 앱 코드, 또는 이 PC 에서 `scripts\admin_unlock.bat`(관리 서버 것과
+  함께, 또는 중계만). 송출을 다시 켜도 경보는 남습니다.
+- 인증 앱은 둘이 같이 씁니다. 관리 서버에서 이미 쓴 코드는 중계에서 받지 않습니다.
+- 듣는 중에도 5초마다 기기와 경보를 다시 봅니다. **나가기**를 누르면 그 접속의 소리와 화면이 바로 끊깁니다.
+- 비밀번호·코드·입력한 학번은 로그, 활동 기록, 이슈 어디에도 남지 않습니다. public 이슈에는 tailnet 이름(대개 이메일)과
+  PC 이름도 적지 않습니다. 수업 이름과 시작·끝 시각, `…ts.net` 주소는 적힙니다.
+
+**중계에 없는 것·남는 위험**
+
+- 관리 서버의 긴급 잠금과 활동 기록의 GitHub 고정은 없습니다. 그래서 기록을 통째로 다시 만든 것은 알아낼 수 없습니다.
+  급하면 송출 창을 끄고, 특정 기기는 `admin_unlock.bat` 의 중계 허용 기기에서 차단하세요.
+- **관리 서버를 끄거나 잠가도 중계는 계속됩니다.** 둘 다 멈추려면 둘 다 끄세요.
+- 이 PC 에서 도는 다른 프로그램은 서버(127.0.0.1)에 직접 붙어 ① 의 IP 를 속일 수 있습니다. ②③ 은 그대로 막습니다.
+- 비밀번호 없는 Windows 계정이면 ③ 은 사용자명만 알면 열립니다.
+
+## 화면 — `[stream.screen]`
+
+기본은 꺼짐. `enabled = true` 로 두거나 `--screen` 을 붙이면 같은 페이지에서 소리와 화면을 같이 봅니다.
+
+- **녹화와 따로 돕니다.** ffmpeg 도 파일도 잠금도 나눠 쓰지 않아, 녹화가 없어도 되고 녹화 중에도 됩니다.
+  화면 중계가 실패해도 녹화와 소리는 계속되고, 소리가 안 나와도 화면은 볼 수 있습니다.
+- 게이트를 지난 사람이 **보고 있을 때만** 화면을 잡습니다. 마지막 사람이 나가면 10초 뒤에 멈춥니다.
+- Windows 에서는 우선순위를 낮춰 띄웁니다. CPU 가 모자라면 녹화보다 중계가 먼저 느려집니다.
+- 화면이 그대로면 보내지 않고, 느린 사람은 중간 그림을 건너뛰고 가장 새 그림을 봅니다.
+- 소리는 몇 초 모았다가 재생하므로 **화면보다 늦습니다.** 입 모양까지 맞아야 하는 용도에는 맞지 않습니다.
+- 화면에 뜬 메일·이름·메신저가 그대로 나갑니다. `monitor` 나 `window_title` 로 좁히세요.
+- `schedule_enabled` 로 자동 송출하는 PC 에서 켜면 수업마다 화면도 나갑니다.
+
 ---
 
 ## 오디오 서버 고르기 — `[stream] server`
 
-| 값 | 무엇 | 설치 | 접속 토큰 |
+| 값 | 무엇 | 설치 | 로그인·토큰 |
 |---|---|---|---|
 | `builtin` (기본) | 파이썬 표준 라이브러리 HTTP 서버. 청취자마다 큐를 따로 두고 느린 청취자만 끊음 | 없음 | 됨 |
 | `icecast` | [Icecast](https://icecast.org/) — 오픈소스 스트리밍 서버. ffmpeg 가 `icecast://` 로 밀어 넣음 | Icecast 를 따로 띄움 + `secrets set icecast` | Icecast 쪽 인증 사용 |
@@ -55,9 +118,13 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 | 경로 | 내용 |
 |---|---|
-| `/live?t=…` | 오디오 스트림 (`path` 로 바꿀 수 있음) |
-| `/?t=…` | 재생 페이지 (`player_page = false` 로 끔) |
-| `/status?t=…` | 청취자 수 JSON |
+| `/` | 게이트 화면, 모두 지난 뒤에는 재생 페이지 |
+| `/live` | 오디오 스트림 (`path` 로 바꿀 수 있음) |
+| `/screen` | 화면 (`[stream.screen] enabled`) |
+| `/status` | 청취자 수 JSON |
+
+`/` 말고는 게이트를 모두 지나지 않으면 401 입니다. `auth = "token"` 이면 `/live`, `/`(`player_page = false` 로 끔),
+`/status` 에 `?t=토큰` 을 붙이고, 화면은 볼 수 없습니다.
 
 코덱은 `mp3`(기본)와 `aac`(ADTS) 입니다. 둘 다 중간에 들어온 청취자도
 바로 재생됩니다. 말소리는 `bitrate_kbps = 64` 로도 충분합니다.
@@ -103,12 +170,12 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 | mode | 링크 | 듣는 사람에게 필요한 것 | 비고 |
 |---|---|---|---|
-| `funnel` (기본) | `https://기기.tailnet.ts.net/live?t=토큰` | **링크만** (Tailscale 앱 없어도 됨) | 서버는 127.0.0.1 에만 열림. 토큰 필수(`require_token = true`, `server = "builtin"`), `https_port` 는 443/8443/10000 |
-| `serve` | `https://기기.tailnet.ts.net/live?t=토큰` | 같은 tailnet + Tailscale 앱 | 서버는 127.0.0.1 에만 열림. HTTPS 인증서 자동 |
-| `direct` | `http://기기.tailnet.ts.net:8765/live?t=토큰` | 같은 tailnet + Tailscale 앱 | 서버를 Tailscale IP 에 직접 엶. 평문 HTTP, 방화벽 허용이 필요할 수 있음. IP 가 바뀌면 서버도 새 IP 로 다시 엶 |
+| `serve` (기본) | `https://기기.tailnet.ts.net/` | 같은 tailnet + Tailscale 앱 + 게이트 | 서버는 127.0.0.1 에만 열림. HTTPS 인증서 자동 |
+| `funnel` | `https://기기.tailnet.ts.net/live?t=토큰` | 토큰이 든 링크만 | `auth = "token"` 일 때만(토큰 필수, `server = "builtin"`). 인터넷 전체에 열림. `https_port` 는 443/8443/10000 |
+| `direct` | `http://기기.tailnet.ts.net:8765/` | 같은 tailnet + Tailscale 앱 + 게이트 | 서버를 Tailscale IP 에 직접 엶. 평문 HTTP, 방화벽 허용이 필요할 수 있음. IP 가 바뀌면 서버도 새 IP 로 다시 엶 |
 
-`funnel` 에서는 링크의 토큰이 유일한 열쇠라서, 토큰을 끄거나(`require_token = false`)
-토큰을 지원하지 않는 Icecast 와 함께 쓰면 시작하지 않습니다.
+기기 확인은 Tailscale 안에서만 되므로, `auth = "login"` 인데 `mode = "funnel"` 이면 거절하지 않고 **`serve` 로 바꿔 엽니다**
+(예전 설정 파일 때문에 수업이 비지 않게). `funnel` 은 토큰을 끄거나 Icecast 와 함께 쓰면 시작하지 않습니다.
 
 **같은 포트의 serve/funnel 은 덮어씁니다(`override_existing = true`, 기본).**
 강제 종료로 남은 지난 송출의 serve 가 새 송출을 막지 않고, 한 포트에는 송출 하나만
@@ -133,7 +200,8 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 안전장치:
 
-- `require_private_repo = true`(기본) — public 저장소에는 올리지 않습니다.
+- 게이트 방식(기본)의 주소에는 비밀이 없어 public 저장소에도 올립니다.
+- `require_private_repo = true`(기본) — **토큰이 든 링크**는 public 저장소에 올리지 않습니다.
 - `include_token = false` 면 링크의 토큰을 `***` 로 가리고 올립니다.
 - 장치가 틀려 바로 죽는 송출은 링크를 올리지 않습니다(`min_uptime_sec`).
 - 이슈 올리기가 실패해도 송출은 멈추지 않습니다(로그에 남음).
@@ -176,7 +244,7 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 - `stream start` 를 수업 중에 켜면 그 수업 끝에 맞춰 끝나고, 이름도 수업
   이름이 됩니다. 수업 밖에서 켠 송출이 수업 시간에 들어가면 그 수업을
   넘겨받습니다(이슈에 댓글).
-- 수업마다 새 토큰 → 새 링크 → 새 이슈입니다.
+- 수업마다 새 이슈입니다. 게이트도 수업마다 다시 지납니다(`auth = "token"` 이면 수업마다 새 토큰).
 - `timetable_slots = ["자료구조"]` 로 송출할 수업만 고르고,
   `pre_roll_minutes` / `post_roll_minutes` 로 앞뒤 여유를 줍니다.
 - 작업 스케줄러: `register_tasks.ps1 -Stream` 이면 로그온 시
@@ -191,14 +259,12 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 `[[recording.timetable]]` 이 비어 있으면 송출할 시간대가 없어 **아무 일도 일어나지 않습니다.**
 즉 시간표를 채우는 순간부터 수업마다 자동으로 나갑니다.
 
-> **노출 주의.** 기본 `mode = "funnel"` 은 **링크만 있으면 누구나** 들을 수 있는 공개
-> 주소입니다(URL 의 토큰이 유일한 열쇠). 게다가 `[stream.issue] enabled` 가 기본 `true` 라
-> 그 링크가 GitHub 이슈로 자동 게시됩니다. 교실 소리가 자동으로 공개된다는 뜻이므로,
-> 교실에 그 사실을 알리고 쓰세요.
+> **노출 주의.** 기본은 Tailscale 안에서만 열리고 게이트를 지나야 들립니다. 하지만 `[stream.issue] enabled`
+> 가 기본 `true` 라 주소와 수업 시각은 GitHub 이슈로 자동 게시되고, 교실 소리(와 화면)가 PC 밖으로 나가는
+> 것은 같으니 교실에 알리고 쓰세요.
 >
 > | 하고 싶은 것 | 설정 |
 > |---|---|
-> | tailnet 안에서만 듣게 | `[stream.tailscale] mode = "serve"` |
 > | 링크 자동 게시 끄기 | `[stream.issue] enabled = false` |
 > | 상시 송출 자체를 끄기 | `[stream] schedule_enabled = false` |
 
@@ -219,7 +285,7 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 ## 롤백 — 멈추지 않고 되돌리기
 
 다음이 생기면 세션을 끝내지 않고 **마지막으로 잘 돌던 상태로 되돌려** 다시 띄웁니다.
-토큰·링크·이슈는 그대로라 듣는 사람은 같은 링크로 다시 연결하면 됩니다.
+접속·링크·이슈는 그대로라 듣는 사람은 같은 링크로 다시 연결하면 됩니다.
 
 | 무엇이 | 어떻게 되돌리나 |
 |---|---|
@@ -252,15 +318,15 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 
 ## 접속 토큰
 
-`require_token = true`(기본)면 링크 끝에 `?t=<토큰>` 이 붙고, 토큰이 틀리면
-403 입니다. 기본 `funnel` 에서는 끌 수 없습니다. `token` 을 비우면 송출마다 새로 만듭니다(권장) — 지난 이슈의
+`auth = "token"` 일 때만 씁니다. `require_token = true`(기본)면 링크 끝에 `?t=<토큰>` 이 붙고, 토큰이 틀리면
+403 입니다. `funnel` 에서는 끌 수 없습니다. `token` 을 비우면 송출마다 새로 만듭니다(권장) — 지난 이슈의
 링크로는 다음 송출을 들을 수 없습니다. 고정하려면 12자 이상을 적으세요.
 
 ## 듣는 쪽
 
-- 브라우저: 이슈의 **재생 페이지** 링크
-- VLC: 미디어 > 네트워크 스트림 열기 > **듣기** 링크
-- 휴대폰: 브라우저에서 링크 (기본 `funnel`). `serve`/`direct` 면 Tailscale 앱으로 tailnet 에 먼저 접속
+- 브라우저: Tailscale 을 켠 기기에서 이슈의 주소를 열고 게이트를 지남
+- VLC: 게이트 화면을 못 씁니다. `auth = "token"` 으로 두고 미디어 > 네트워크 스트림 열기 > **듣기** 링크
+- 휴대폰: Tailscale 앱으로 tailnet 에 먼저 접속한 뒤 브라우저에서 주소
 
 ## 안 될 때
 
@@ -271,6 +337,11 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 | `tailscale funnel 실패` · Funnel 이 허용되지 않음 | 출력에 나온 링크를 열어 이 기기에 Funnel 허용(tailnet 정책 `funnel` 속성) |
 | `tailscale 명령을 찾지 못했습니다` | `scripts\setup.bat` 다시 실행(winget 으로 설치) |
 | direct 모드인데 다른 기기에서 안 열림 | Windows 방화벽에서 Python 의 개인/공용 네트워크 허용 |
+| 주소가 안 열리거나 "망 밖에서 들어온 접속" | 듣는 기기의 Tailscale 이 꺼졌거나 다른 계정 |
+| 게이트 화면에 "저장돼 있지 않아" | `scripts\set_password.bat` 으로 학번·비밀번호 저장. 송출을 다시 켤 필요 없음 |
+| "막혀 있습니다" | 화면에 나온 시간 뒤에 다시, 또는 이 PC 에서 `scripts\admin_unlock.bat` |
+| "인증 앱 코드가 필요한데 등록되지 않았습니다" | 경보 중. `scripts\doctor.bat` 으로 등록하면 바로 쓸 수 있음 |
+| 화면만 안 나옴 | 로그의 "화면 중계가 끊겨". 화면 잠금 중이거나 `monitor` 번호·`window_title` 이 틀림 |
 | 링크는 열리는데 무음 | `source`/`device` 확인 (`python -m syncnote devices`) |
 | 강제 종료 뒤 serve 가 남음 | `python -m syncnote stream cleanup` |
-| 이슈가 안 올라옴 | 로그 확인: public 저장소, 토큰 권한, 이슈 기능 꺼짐 |
+| 이슈가 안 올라옴 | 로그 확인: public 저장소(`auth = "token"` 일 때), GitHub 토큰 권한, 이슈 기능 꺼짐 |

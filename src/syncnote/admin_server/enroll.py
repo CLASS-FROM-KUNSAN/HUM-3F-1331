@@ -39,8 +39,8 @@ def save_secret(secret: str) -> None:
 def register(g: Alarm, rec: recovery.Recovery, *, ask: Callable[[str], str] = input,
              hidden: Callable[[str], str] = getpass.getpass, say: Callable[[str], None] = print,
              save: Callable[[str], None] = save_secret, known: tuple[str, ...] = ()) -> bool:
-    """보안 질문 → 앱에 넣기 → 코드 확인 → 저장. 질문이 이미 있으면 그대로 씀. 끝까지 하지 않으면 아무것도 저장하지 않음."""
-    pairs = None if rec.state() == "ok" else recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book)
+    """보안 질문 → 앱에 넣기 → 코드 확인 → 저장. 질문이 이미 있고 주제가 겹치지 않으면 그대로 씀. 끝까지 하지 않으면 아무것도 저장하지 않음."""
+    pairs = None if rec.state() == "ok" and rec.apart() else recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book)
     secret, account = totp.new_secret(), socket.gethostname()
     say("\nGoogle Authenticator 같은 인증 앱에서 [+] → QR 코드 스캔을 누르고 아래를 찍으세요.\n")
     pic = qr_text(totp.uri(secret, account))
@@ -123,6 +123,13 @@ def run(g: Alarm, control: Control, rec: recovery.Recovery, tries: Tries, *, off
             return 1
         rec.save(recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book))
         say("보안 질문을 저장했습니다.")
+    elif not rec.apart():                            # 규칙이 생기기 전에 정함 — 바꾸지 않아도 그대로 쓸 수 있음
+        say("보안 질문의 주제가 겹치거나, 지금 목록에 없는 질문이 있습니다. 한 사람이 여러 답을 알 수 있으니 주제마다 하나씩 다시 정하세요.")
+        if _code(g, tries, "다시 정하려면 인증 앱의 6자리 코드(그대로 두려면 Enter): ", ask=ask, say=say):
+            rec.save(recovery.choose(ask=ask, hidden=hidden, say=say, known=known, book=rec.book))
+            say("보안 질문을 새로 저장했습니다. 예전 답은 더 쓰지 않습니다.")
+        else:
+            say("예전 질문을 그대로 씁니다.")
     if not g.on:
         say(f"관리 서버 인증 앱: 등록됨. 폰을 잃어버렸으면 {RESET_BAT}")
         return 0

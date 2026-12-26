@@ -11,7 +11,7 @@ import os
 import sys
 
 from . import recovery
-from .questions import Book, draw
+from .questions import EXAMPLES, THEMES, Book, draw
 
 
 class Unavailable(RuntimeError):
@@ -25,6 +25,7 @@ QLabel { background:transparent; }
 QLabel#title { font-size:22px; font-weight:bold; }
 QLabel[role="hint"] { color:#9fb0ca; font-size:13px; }
 QLabel[role="error"] { color:#fca5a5; font-size:13px; }
+QLabel[role="warn"] { color:#fcd34d; font-size:13px; }
 QFrame[role="card"] { background:#151e30; border:1px solid #26324a; border-radius:10px; }
 QFrame[role="card"][bad="true"] { border-color:#c2414b; }
 QLineEdit, QComboBox { background:#0a101d; border:1px solid #5a6c8e; border-radius:6px; padding:0 8px; min-height:34px; selection-background-color:#2563eb; }
@@ -34,6 +35,7 @@ QComboBox::drop-down { width:30px; border:0; }
 QComboBox::down-arrow { image:url(alfred:down.svg); width:12px; height:12px; }
 QAbstractItemView { background:#151e30; border:1px solid #5a6c8e; outline:0; selection-background-color:#2563eb; selection-color:#ffffff; }
 QAbstractItemView::item { min-height:30px; padding:0 8px; }
+QAbstractItemView::item:disabled { color:#74849f; }
 QScrollBar:vertical { background:#0e1524; width:12px; margin:0; }
 QScrollBar::handle:vertical { background:#4a5b7a; border-radius:4px; min-height:32px; margin:2px; }
 QScrollBar::add-line, QScrollBar::sub-line { height:0; }
@@ -116,7 +118,7 @@ def _role(widget, role: str):
 
 
 def make_choose(book: Book, known: tuple[str, ...] = ()):
-    """질문을 정하는 창(아직 안 띄움). 저장하면 dialog.pairs 에 [(질문, 정규화한 답)]."""
+    """질문을 정하는 창(아직 안 띄움). 저장하면 dialog.pairs 에 [(질문, 정규화한 답, 주제)]."""
     _app()
     from PySide6.QtCore import QEvent, QObject, Qt
     from PySide6.QtWidgets import (
@@ -127,6 +129,7 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
         QHBoxLayout,
         QLabel,
         QLineEdit,
+        QListView,
         QPushButton,
         QVBoxLayout,
     )
@@ -140,11 +143,21 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
                 return True
             return False
 
+    def theme_box(name: str, no_wheel) -> QComboBox:
+        t = QComboBox()
+        t.setView(QListView())                                      # 기본 목록은 못 고르는 줄을 흐리게 그리지 않음
+        t.addItems(list(THEMES))
+        t.setMaxVisibleItems(len(THEMES))
+        t.setAccessibleName(name)
+        t.installEventFilter(no_wheel)
+        return t
+
     class Row(QFrame):
         def __init__(self, dialog) -> None:
             super().__init__()
             _role(self, "card")
             self.combo, self.answer = QComboBox(), _answer_box("답")
+            self.theme = theme_box("이 질문의 주제", dialog.no_wheel)
             c = self.combo
             c.setEditable(True)
             c.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
@@ -165,10 +178,11 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             self.again, self.drop = QPushButton("다시 뽑기"), QPushButton("빼기")
             for b in (self.again, self.drop):
                 b.setAutoDefault(False)
-            self.again.clicked.connect(lambda: self.set_question(dialog.fresh(1)[0]))
+            self.again.clicked.connect(lambda: self.set_question(dialog.fresh(self)))
             self.drop.clicked.connect(lambda: dialog.remove(self))
             top, low = QHBoxLayout(), QHBoxLayout()
             top.addWidget(self.num)
+            top.addWidget(self.theme)
             top.addWidget(c, 1)
             top.addWidget(self.again)
             low.addWidget(self.answer, 1)
@@ -204,10 +218,11 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
     class Choose(QDialog):
         def __init__(self) -> None:
             super().__init__()
-            self.pairs: list[tuple[str, str]] | None = None
+            self.pairs: list[recovery.Pick] | None = None
             self.no_wheel, self.rows = NoWheel(self), []
             outer, self.box = _frame(self, "보안 질문 정하기", (
                 f"폰을 잃어버렸을 때 인증 앱을 지우는 데 씁니다. {recovery.LEAST}개 이상 정해야 등록할 수 있고, 지울 때는 모두 맞아야 합니다.\n"
+                "질문마다 주제가 달라야 합니다. 한 사람이 한 주제의 답을 다 알아도 하나만 맞히게 하기 위해서입니다.\n"
                 "남에게 말한 적 없는 답을 짧은 단어로 넣으세요. 띄어쓰기와 문장부호는 나중에 달라도 됩니다."))
             self.mine, self.add_btn = QLineEdit(), QPushButton("목록에 추가")
             self.mine.setMaxLength(120)
@@ -218,11 +233,16 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             self.add_btn.clicked.connect(self.add_mine)
             self.note = _role(QLabel(), "hint")
             self.note.setWordWrap(True)
+            self.mine_theme = theme_box("내 질문의 주제", self.no_wheel)
             line = QHBoxLayout()
+            line.addWidget(self.mine_theme)
             line.addWidget(self.mine, 1)
             line.addWidget(self.add_btn)
             outer.insertLayout(2, line)
-            outer.insertWidget(3, self.note)
+            self.warn = _role(QLabel(), "warn")
+            self.warn.setWordWrap(True)
+            outer.insertWidget(3, self.warn)
+            outer.insertWidget(4, self.note)
             self.more, no, self.ok = QPushButton("질문 하나 더"), QPushButton("그만두기"), QPushButton("저장")
             self.ok.setObjectName("save")
             for b in (self.more, no, self.ok):
@@ -237,26 +257,49 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             acts.addWidget(self.ok)
             outer.addLayout(acts)
             self.count()
-            for q in draw(recovery.LEAST):                          # 처음부터 무작위로 뽑아 둠
-                self.add_row(question=q)
-            self.resize(720, 760)
+            for _ in range(recovery.LEAST):                         # 처음부터 주제도 질문도 무작위로 뽑아 둠
+                self.add_row()
+            self.mine_theme.setCurrentText(next(t for t in THEMES if t not in self.themes()))
+            self.mine_theme.currentIndexChanged.connect(self.warn_used)
+            self.warn_used()
+            self.resize(860, 780)
 
         def count(self) -> None:
             own = len(book.own())
-            self.note.setText(f"고를 수 있는 질문 {len(book.all())}개" + (f" · 내 질문 {own}개" if own else ""))
+            self.note.setText(f"주제 {len(THEMES)}개 · 예시 {len(EXAMPLES)}개" + (f" · 내 질문 {own}개" if own else ""))
 
-        def fresh(self, n: int) -> list[str]:
-            used = {r.question() for r in self.rows}
-            return draw(n, [q for q in book.all() if q not in used])
+        def fresh(self, r) -> str:
+            pool = book.all(r.theme.currentText())
+            return draw(1, [q for q in pool if q != r.question()] or pool)[0]
 
-        def add_row(self, _checked: bool = False, *, question: str = "") -> None:
+        def add_row(self, _checked: bool = False) -> None:
             if len(self.rows) >= recovery.MOST:
                 return
             r = Row(self)
-            r.fill(book.all())
-            r.set_question(question or self.fresh(1)[0])
+            r.theme.setCurrentText(draw(1, [t for t in THEMES if t not in self.themes()])[0])
+            r.fill(book.all(r.theme.currentText()))
+            r.set_question(self.fresh(r))
+            r.theme.currentIndexChanged.connect(lambda _=0: self.change(r))
             self.rows.append(r)
             self.box.insertWidget(self.box.count() - 1, r)
+            self.renumber()
+
+        def warn_used(self, _index: int = 0) -> None:
+            """목록에 넣는 것은 고르는 것이 아니라 막지 않음. 다만 이미 쓰는 주제면 같이 쓸 수 없다고 알림."""
+            theme = self.mine_theme.currentText()
+            n = self.themes().index(theme) + 1 if theme in self.themes() else 0
+            self.warn.setText(f"⚠ '{theme}' 주제는 {n}번 칸에서 쓰고 있습니다. 추가는 되지만, 쓰려면 {n}번 칸의 질문을 바꿔야 합니다." if n else "")
+            self.warn.setVisible(bool(n))
+
+        def themes(self) -> list[str]:
+            return [r.theme.currentText() for r in self.rows]
+
+        def change(self, r) -> None:
+            """주제를 바꾸면 질문도 새로 뽑고, 예전 질문에 쓴 답은 지움."""
+            r.fill(book.all(r.theme.currentText()))
+            r.set_question(self.fresh(r))
+            r.answer.clear()
+            r.complain("")
             self.renumber()
 
         def remove(self, r) -> None:
@@ -270,36 +313,40 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             for n, r in enumerate(self.rows, 1):
                 r.num.setText(str(n))
                 r.drop.setVisible(len(self.rows) > recovery.LEAST)
+                for i in range(r.theme.count()):                    # 다른 칸이 쓰는 주제는 고를 수 없게
+                    name = r.theme.itemText(i)
+                    r.theme.model().item(i).setEnabled(name == r.theme.currentText() or name not in self.themes())
             self.more.setEnabled(len(self.rows) < recovery.MOST)
+            self.warn_used()
 
         def add_mine(self) -> None:
-            text = self.mine.text()
-            why = book.add(text)
+            theme = self.mine_theme.currentText()
+            why = book.add(self.mine.text(), theme)
             if why:
                 self.note.setText(why)
                 return
             self.mine.clear()
-            items = book.all()
             for r in self.rows:
-                r.fill(items)
+                r.fill(book.all(r.theme.currentText()))
             self.count()
-            self.note.setText(f"추가했습니다. 이제 모든 칸에서 고를 수 있습니다. {self.note.text()}")
+            self.note.setText(f"목록에 추가했습니다(아직 고른 것은 아님). '{theme}' 주제를 고른 칸에서 고를 수 있습니다. {self.note.text()}")
 
         def submit(self) -> None:
             pairs, first = [], None
             for r in self.rows:
-                q, a = r.question(), recovery.norm_answer(r.answer.text())
+                q, a, theme = r.question(), recovery.norm_answer(r.answer.text()), r.theme.currentText()
                 why = (recovery.why_bad_question(q) or recovery.why_same_question(q, [p[0] for p in pairs])
+                       or recovery.why_other_theme(q, theme, book) or recovery.why_same_theme(theme, [p[2] for p in pairs])
                        or recovery.why_weak(q, a, [p[1] for p in pairs], known=known))
                 r.complain(why)
-                pairs.append((q, a))
+                pairs.append((q, a, theme))
                 if why and first is None:
                     first = r
             if first is not None:
                 first.answer.setFocus()
                 return
-            for q, _ in pairs:                                      # 칸에 바로 쓴 질문도 다음에 고를 수 있게
-                book.add(q)
+            for q, _, theme in pairs:                               # 칸에 바로 쓴 질문도 다음에 고를 수 있게
+                book.add(q, theme)
             self.pairs = pairs
             self.accept()
 
@@ -363,7 +410,7 @@ def _show(dialog) -> None:
     dialog.exec()
 
 
-def choose(book: Book, known: tuple[str, ...] = ()) -> list[tuple[str, str]] | None:
+def choose(book: Book, known: tuple[str, ...] = ()) -> list[recovery.Pick] | None:
     d = make_choose(book, known)
     _show(d)
     return d.pairs
