@@ -427,15 +427,16 @@ def web(tmp_path):
         return subprocess.Popen([sys.executable, "-c", code], **kw)
 
     runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
-    gh, api = FakeGitHub(), FakeApi()
+    gh, api, revoked = FakeGitHub(), FakeApi(), []
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
                     alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
                     approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit,
-                    token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN))
+                    token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN),
+                    token_revoke=lambda t: revoked.append(t) or owner_token.REVOKED)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "api": api, "gk": gk,
+    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "api": api, "revoked": revoked, "gk": gk,
            "audit": audit, "runner": runner}
     yield s
     runner.stop()
@@ -540,8 +541,9 @@ def test_owner_token_only_when_the_code_cannot_be_sent(web):
     assert r.status == 502 and r.json["token"] and (r.json["owner"], r.json["repo"]) == ("o", "r")
     assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 세션마다 따로
     r = c2.req("POST", "/api/approve/token", {"token": f" {TOKEN}\n"})
-    assert r.status == 200 and r.json == {"approved": r.json["approved"], "login": "owner", "expires": True}
-    assert api.calls == ["/user", "/repos/o/r"]
+    assert r.status == 200 and r.json == {"approved": r.json["approved"], "login": "owner", "expires": True,
+                                          "revoked": "revoked"}
+    assert api.calls == ["/user", "/repos/o/r"] and web.x["revoked"] == [TOKEN]           # 인증에 쓴 토큰은 자동 폐기
     assert c2.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 한 번뿐
     assert run(c2, "cloud", dry_run=False).status == 202
     settle(c2)
@@ -579,6 +581,35 @@ def test_owner_token_cross_checks(change):
         setattr(api, k, v)
     with pytest.raises(owner_token.TokenError):
         owner_token.verify(TOKEN, "o", "r", http=api, server_token=lambda: "")
+
+
+def test_failed_owner_token_is_not_revoked(web):
+    c = enter(web)
+    web.x["gh"].down = True
+    run(c, "login")
+    c.req("POST", "/api/approve/request", {})
+    web.x["api"].user = {"id": 8, "login": "someone"}
+    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 422
+    assert web.x["revoked"] == []                                                        # 남의 토큰일 수 있음
+
+
+def test_revoke_confirms_with_github_and_never_raises():
+    posts, sleeps = [], []
+    seq = iter([200, 200, 401])
+    got = owner_token.revoke(TOKEN, post=lambda t: posts.append(t) or 202,
+                             http=lambda p, t: (next(seq), {}, {}), sleep=sleeps.append)
+    assert got == owner_token.REVOKED and posts == [TOKEN] and len(sleeps) == 2
+    assert owner_token.revoke(TOKEN, post=lambda t: 202, http=lambda p, t: (200, {}, {}),
+                              sleep=lambda s: None) == owner_token.REQUESTED
+    assert owner_token.revoke(TOKEN, post=lambda t: 422, http=lambda p, t: (401, {}, {})) == owner_token.FAILED
+
+    def boom(t):
+        raise RuntimeError(f"offline {t}")
+    assert owner_token.revoke(TOKEN, post=boom) == owner_token.FAILED
+
+    def down(p, t):
+        raise RuntimeError(f"offline {t}")
+    assert owner_token.revoke(TOKEN, post=lambda t: 202, http=down, sleep=lambda s: None) == owner_token.REQUESTED
 
 
 def test_owner_token_accepts_org_admin_and_rejects_bad_kinds():

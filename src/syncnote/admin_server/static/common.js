@@ -36,7 +36,9 @@ function askApproval(what){
       make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
     h.id="ap-h";d.setAttribute("aria-labelledby","ap-h");n.append(nt);n.setAttribute("role","status");
     i.id="ap-code";l.htmlFor=i.id;
-    make.href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once";make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
+    /* 토큰 이름은 매번 달리(같은 이름이면 GitHub 이 'Note has already been taken' 으로 막음) */
+    const stamp=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14);
+    make.href=`https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once-${stamp}`;make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
     link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
     e.setAttribute("role","alert");e.hidden=true;again.type=no.type=go.type="button";
     box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,a);d.append(f);document.body.append(d);
@@ -45,12 +47,20 @@ function askApproval(what){
     const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
       i.type=t?"password":"text";i.inputMode=t?"text":"numeric";i.autocomplete=t?"off":"one-time-code";i.maxLength=t?255:8;i.spellcheck=false;go.textContent=t?"토큰 확인":"승인"};
     /* 토큰으로 승인된 뒤: 폐기하라고 알리고, 확인을 눌러야 작업을 이어 감 */
+    /* 토큰으로 승인된 뒤: 서버가 그 토큰을 자동 폐기한 결과를 알림. 확인을 못 했으면 직접 지우라고 안내 */
     const revoke=r=>{
-      ok=true;showApproval(r.approved);h.textContent="토큰을 지금 폐기하세요";
-      p.textContent=`${r.login} 계정으로 확인했습니다. 서버는 토큰을 저장하지 않았고 더 쓰지 않습니다.`;
-      note("warn",(r.expires?"":"이 토큰은 만료일이 없어 지우지 않으면 계속 쓸 수 있습니다. ")+"GitHub 토큰 목록에서 sync-note-once 옆의 Delete를 누르세요.");
-      make.textContent="토큰 목록 열기";make.href="https://github.com/settings/tokens";
-      box.remove();again.remove();no.remove();say("");go.textContent="폐기했습니다. 계속";go.disabled=false;make.focus();
+      ok=true;showApproval(r.approved);make.textContent="토큰 목록 열기";make.href="https://github.com/settings/tokens";
+      box.remove();again.remove();no.remove();say("");go.disabled=false;
+      p.textContent=`${r.login} 계정으로 확인했습니다. 서버는 토큰을 저장하지 않았습니다.`;
+      if(r.revoked==="revoked"){h.textContent="토큰을 자동으로 폐기했습니다";
+        note("ok","GitHub이 이 토큰을 더 받지 않는 것까지 확인했습니다. GitHub에서 폐기 알림 메일이 갈 수 있습니다.");
+        make.hidden=true;go.textContent="계속";go.focus();return}
+      if(r.revoked==="requested"){h.textContent="토큰 폐기를 요청했습니다";
+        note("info","GitHub이 폐기 요청을 받았고 곧 반영됩니다. 몇 분 뒤 토큰 목록에서 sync-note-once 로 시작하는 토큰이 사라졌는지 확인하세요.");
+        go.textContent="계속";make.focus();return}
+      h.textContent="토큰을 지금 폐기하세요";
+      note("warn","자동 폐기에 실패했습니다. "+(r.expires?"":"이 토큰은 만료일이 없어 지우지 않으면 계속 쓸 수 있습니다. ")+"GitHub 토큰 목록에서 sync-note-once 로 시작하는 토큰 옆의 Delete를 누르세요.");
+      go.textContent="폐기했습니다. 계속";make.focus();
     };
     const say=t=>{e.textContent=t;e.hidden=!t};
     const note=(tone,t)=>{n.dataset.tone=tone;nt.textContent=t};

@@ -6,12 +6,17 @@
 - /user : 토큰 주인이 누구인가, 토큰 권한(X-OAuth-Scopes)
 - /repos/<owner>/<repo> : 그 저장소의 주인이 누구인가, 토큰 주인의 역할, 토큰 권한(다시)
 이름은 바뀔 수 있어 숫자 ID 로 비교합니다. 조직 저장소는 '주인' 이 사람이 아니므로 저장소 관리자인지 봅니다.
+
+자동 폐기(revoke): 확인이 끝나면 GitHub 의 자격 증명 폐기 API(POST /credentials/revoke, 인증 없음 · 시간당 60번)로
+그 토큰을 바로 폐기하고, /user 가 401 을 주는지 몇 번 물어 폐기됐는지 확인합니다. 폐기는 되돌릴 수 없고
+GitHub 가 토큰 주인에게 알림을 보냅니다. 확인에 실패한 토큰은 폐기하지 않습니다(다른 사람의 토큰일 수 있음).
 """
 
 from __future__ import annotations
 
 import hmac
 import re
+import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -48,6 +53,45 @@ def _http(path: str, token: str) -> tuple[int, dict, dict]:
     except ValueError:
         body = {}
     return r.status_code, {k.lower(): v for k, v in r.headers.items()}, body if isinstance(body, dict) else {}
+
+
+def _no_netrc(r):
+    """인증 없이 보냄(.netrc 가 끼어들지 않게)."""
+    return r
+
+
+def _post_revoke(token: str) -> int:
+    import requests  # type: ignore
+
+    r = requests.post(API + "/credentials/revoke", json={"credentials": [token]}, auth=_no_netrc, timeout=15,
+                      allow_redirects=False,
+                      headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    return r.status_code
+
+
+REVOKED, REQUESTED, FAILED = "revoked", "requested", "failed"
+
+
+def revoke(token: str, *, post: Callable[[str], int] = _post_revoke,
+           http: Callable[[str, str], tuple[int, dict, dict]] = _http,
+           sleep: Callable[[float], None] = time.sleep, checks: int = 3, wait: float = 2.0) -> str:
+    """토큰을 폐기. revoked(GitHub 가 거부하는 것까지 확인) · requested(접수됨, 아직 확인 못 함) · failed.
+    예외 글에 토큰이 섞일 수 있어 어떤 경우에도 밖으로 내보내지 않습니다."""
+    try:
+        code = post(token)
+    except Exception:  # noqa: BLE001
+        return FAILED
+    if code not in (200, 201, 202, 204):
+        return FAILED
+    for k in range(checks):                          # 폐기는 비동기라 잠깐 기다리며 확인
+        try:
+            if http("/user", token)[0] == 401:
+                return REVOKED
+        except Exception:  # noqa: BLE001
+            pass
+        if k + 1 < checks:
+            sleep(wait)
+    return REQUESTED
 
 
 def _server_token() -> str:
