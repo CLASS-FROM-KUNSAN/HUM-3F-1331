@@ -28,7 +28,8 @@ from .control import Control
 from .core import Core, make_conn_check
 from .gate import Gatekeeper
 from .guard import Integrity, Watcher
-from .report import ReportCode, ReportError, forget_old_key
+from .notify import Notifier
+from .report import ReportCode, forget_old_key
 
 log = get_logger("admin_server")
 
@@ -139,18 +140,19 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     gk = Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60)
     holder: dict = {}
 
-    def alert(text: str) -> None:
-        try:
-            approval.alert(text)
-        except ReportError as exc:
-            log.warning("관리 서버 경보를 GitHub 에 올리지 못했습니다: %s", exc)
+    notifier = Notifier(approval, owner, repo)          # 비공개 권고(자세히) + owner 메일(짧게) — 이중 안내
 
-    gk.on_global_lock = lambda gate: alert(f"전역 실패 상한에 닿아 `{gate}` 게이트를 잠갔습니다(10분). "
-                                            "여러 IP 에서 대입하고 있을 수 있습니다.")
+    def alert(text: str) -> None:
+        notifier("lockdown" if text.startswith("관리 서버를 잠갔습니다") else "security", text)
+
+    gk.on_global_lock = lambda gate: notifier.later("alarm", f"전역 실패 상한에 닿아 `{gate}` 게이트를 잠갔습니다(10분). "
+                                                             "여러 IP 에서 대입하고 있을 수 있습니다.")
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
         "alarm": Alarm(alarm_path(state)),
         "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
+        "on_alarm": lambda why: notifier("alarm", f"관리 서버 경보가 울렸습니다.\n\n- 사유: {why}\n- 이제 들어오기·승인은 "
+                                                  "인증 앱 코드로만 됩니다. 확인한 뒤 관리 화면이나 서버 PC 의 doctor.bat 에서 해제하세요."),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
     if control.active() is not None:
         log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",

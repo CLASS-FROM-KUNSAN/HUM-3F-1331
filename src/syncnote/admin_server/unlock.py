@@ -139,6 +139,7 @@ class Unlocker:
     guard: Callable[[str, Path], int] = web_guard
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
+    notify: Callable[[str, str], object] | None = None      # 민감한 상황의 이중 안내(비공개 권고 + 메일)
     control: Control = field(init=False)
     alarm: Alarm = field(init=False)
     audit: Audit = field(init=False)
@@ -154,8 +155,22 @@ class Unlocker:
         self.audit = Audit(d / "audit.jsonl", now=self.now)
         self.tries = Tries(d / "unlock_tries.json", self.now)
 
+    def _notify(self, kind: str, text: str) -> None:
+        if self.notify is None:
+            from .notify import Notifier
+            from .report import ReportCode
+            self.notify = Notifier(ReportCode(self.owner, self.repo), self.owner, self.repo)
+        try:
+            self.notify(kind, text)
+        except Exception:  # noqa: BLE001 — 알림 실패로 해제 흐름을 멈추지 않음
+            pass
+
     def _miss(self, what: str) -> int:
         left = self.tries.miss()
+        if not left:
+            self._notify("unlock_blocked", f"서버 PC 의 잠금 해제(admin_unlock.bat)에서 {MAX_TRIES}번 틀려 "
+                                           f"{WAIT_SEC // 60}분 동안 막았습니다. 마지막으로 틀린 것: {what}. 직접 한 것이 "
+                                           "아니면 그 PC 에 누가 있는지 확인하세요.")
         self.audit.add("잠금 해제", ok=False, detail=f"{what} 확인 실패 · 서버 PC")
         self.say(f"{what} 확인에 실패했습니다. " + (f"{left}번 더 틀리면 {WAIT_SEC // 60}분 동안 막힙니다." if left else
                                           f"{WAIT_SEC // 60}분 뒤에 다시 하세요."))

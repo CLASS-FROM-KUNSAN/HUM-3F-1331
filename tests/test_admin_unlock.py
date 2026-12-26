@@ -25,6 +25,7 @@ class PC:
         self.dir = tmp_path
         self.a = {"id": SID, "pw": PW, "token": TOKEN, "code": None, **answers}
         self.token_error, self.guard_rc, self.on_sleep = None, {}, lambda: None
+        self.notes = []
         self.c = control.Control(tmp_path)
         f = tmp_path / "web.py"
         f.write_text("v1", encoding="utf-8")
@@ -37,7 +38,7 @@ class PC:
             token_revoke=lambda t: self.revoked.append(t) or owner_token.REVOKED, secret=lambda: self.key,
             save_secret=lambda s: setattr(self, "key", s), split=lambda: split,
             guard=lambda act, d: self.guards.append(act) or self.guard_rc.get(act, 0), now=lambda: self.t,
-            sleep=lambda s: self.w.tick() if running else None)
+            sleep=lambda s: self.w.tick() if running else None, notify=lambda k, t: self.notes.append((k, t)))
 
     def code(self):
         return totp.code_at(self.key, int(self.t // totp.STEP))
@@ -102,6 +103,8 @@ def test_five_misses_block_even_after_reopening_the_window(tmp_path):
         pc = PC(tmp_path, pw="no")
         pc.c.engage("x")
         assert pc.u.run() == 1, k
+        assert [n[0] for n in pc.notes] == (["unlock_blocked"] if k == unlock.MAX_TRIES - 1 else [])   # 막을 때 이중 안내
+    assert "no" not in pc.notes[0][1]                                                     # 넣은 값은 알림에 없음
     pc = PC(tmp_path)
     assert pc.u.run() == 1 and "막혀 있습니다" in pc.text and pc.revoked == []
     pc = PC(tmp_path)

@@ -108,7 +108,8 @@ class Core:
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
                  conn_check: ConnCheck | None = None, alarm: AL.Alarm | None = None,
-                 on_lockdown: Callable[[str, str], None] | None = None) -> None:
+                 on_lockdown: Callable[[str, str], None] | None = None,
+                 on_alarm: Callable[[str], None] | None = None) -> None:
         self.label, self.gatekeeper, self.device_check = label, gatekeeper, device_check
         self.student_check, self.pc_check = student_check, pc_check
         self.token_check, self.token_revoke = token_check, token_revoke
@@ -119,6 +120,7 @@ class Core:
         self.control = control or Control(None)
         self.alarm = alarm or AL.Alarm()
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
+        self.on_alarm = on_alarm
 
     # -- 경보 ---------------------------------------------------------------
     def ring(self, why: str) -> None:
@@ -127,6 +129,8 @@ class Core:
             self.gatekeeper.end_grants()
             self.audit.add("경보", ok=False, detail=why)
             log.error("관리 서버 경보: %s", why)
+            if self.on_alarm is not None:                # 비공개 권고 + 메일(뒤에서 — 요청을 막지 않게)
+                threading.Thread(target=self.on_alarm, args=(why,), name="admin-alarm", daemon=True).start()
 
     # -- 잠금 ---------------------------------------------------------------
     def lockdown(self, reason: str, detail: str = "") -> None:
@@ -190,6 +194,9 @@ class Core:
                                             "wants": s.wants, "check": s.wants_digest[:8]} for s in gk.pending()]}
         if op != "owner_token":
             return {"ok": False, "message": "모르는 명령"}
+        if self.alarm.configured():                      # 마지막 수단: 인증 앱이 있으면 받지 않음
+            req.pop("token", None)
+            return {"ok": False, "message": "소유자 토큰은 마지막 수단입니다 — 인증 앱이 등록돼 있으면 인증 앱 코드(또는 GitHub 승인 코드)로 승인하세요."}
         s = gk.find(str(req.get("id", "")))
         if s is None or not s.wants_digest:
             return {"ok": False, "message": "그 세션이 없거나 승인을 기다리지 않습니다."}
@@ -512,15 +519,17 @@ class _Call:
                 sent = approval.send(s.sid, what=what, **who)
             except ReportError as exc:
                 audit.add("승인 코드", ok=False, detail="보내지 못함", **who)
-                s.token_open = approval.configured() and not split    # 분리 모드는 서버 PC 콘솔에서만
+                # 소유자 토큰은 마지막 수단: 인증 앱이 없고 GitHub 코드도 못 보냈을 때만(분리 모드는 서버 PC 콘솔에서)
+                last = approval.configured() and not self.core.alarm.configured()
+                s.token_open = last and not split
                 return _json(502, {"error": "report", "message": str(exc), "token": s.token_open,
-                                   "console": split and approval.configured(),
+                                   "console": split and last, "totp": self.core.alarm.configured(),
                                    "owner": approval.owner, "repo": approval.repo, "check": s.wants_digest[:8]})
             s.token_open = False
             audit.add("승인 코드", detail=f"보냄 · {s.wants}", **who)
             return _json(200, {**sent, "check": s.wants_digest[:8]})
         if path == "/api/approve/token":
-            if not s.token_open or not s.wants_digest:
+            if not s.token_open or not s.wants_digest or self.core.alarm.configured():
                 return _json(409, {"error": "closed", "message": "승인 코드를 먼저 요청하세요. 토큰은 코드를 "
                                    "올리지 못했을 때만 받습니다."})
             tok = str(data.get("token", "")).strip()

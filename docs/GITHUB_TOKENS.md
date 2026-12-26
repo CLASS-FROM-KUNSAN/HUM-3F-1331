@@ -48,7 +48,7 @@ classic `repo` 는 그 계정의 **모든 저장소**에 쓸 수 있습니다. �
 |---|---|---|
 | Administration | 읽기·쓰기 | 비공개 취약점 보고 켜기, 저장소 설명란 링크 |
 | Repository security advisories | 읽기·쓰기 | 승인 코드(보안 권고 초안·취약점 보고) |
-| Contents | 읽기·쓰기 | 녹화 파일 릴리스 업로드 |
+| Contents | 읽기·쓰기 | 녹화 파일 릴리스 업로드, 경보 메일 워크플로 깨우기(repository_dispatch) |
 | Issues | 읽기·쓰기 | 실패·오류 이슈 |
 | Secrets | 읽기·쓰기 | Alfred 세션 시크릿(`gh secret set`) — Alfred 를 쓸 때만 |
 | Actions | 읽기·쓰기 | 클라우드 녹화 워크플로 실행 — Alfred 를 쓸 때만 |

@@ -77,8 +77,10 @@ function askApproval(what,by={}){
         box.hidden=true;link.hidden=true;make.hidden=true;
         note("bad",`${failText(r)} 서버 PC에서 python -m syncnote admin-server --owner-token 을 실행해 이 작업을 승인하세요.${chk}`);
         go.textContent="서버 PC에서 승인했습니다. 계속";go.disabled=false;ok=true;go.focus();return}
+      if(r.status===502&&r.data.totp){               /* GitHub 코드를 못 보냄 → 인증 앱으로(토큰은 마지막 수단이라 열지 않음) */
+        useApp();note("warn",`${failText(r)} 인증 앱 코드로 승인하세요.`);return}
       if(r.status===502&&r.data.token){
-        mode(true);note("bad",`${failText(r)} 대신 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 넣은 토큰은 확인한 뒤 바로 폐기하며 되돌릴 수 없습니다. 다른 곳에서 쓰는 토큰 말고 새로 만들어 넣으세요.`);
+        mode(true);note("bad",`${failText(r)} 인증 앱도 등록돼 있지 않아, 마지막 수단으로 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 넣은 토큰은 확인한 뒤 바로 폐기하며 되돌릴 수 없습니다. 다른 곳에서 쓰는 토큰 말고 새로 만들어 넣으세요.`);
         go.disabled=i.disabled=false;i.focus();return}
       if(r.status!==200){note("bad",r.status===423?locked(r):failText(r));return}
       note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.${chk}`);
@@ -102,7 +104,7 @@ function askApproval(what,by={}){
     again.addEventListener("click",ask);app.addEventListener("click",useApp);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());
     i.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();send()}});
     d.addEventListener("close",()=>{d.remove();done(ok)});
-    d.showModal();if(by.alarm&&by.totp)useApp();else ask();
+    d.showModal();if(by.totp)useApp();else ask();        /* 인증 앱이 있으면 그것이 기본 */
   });
 }
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */

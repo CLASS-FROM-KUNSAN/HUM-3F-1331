@@ -275,3 +275,41 @@ def test_the_app_cannot_be_replaced_while_locked(tmp_path):
             assert enroll.run(World(secret=secret).alarm, c, ask=lambda q: "y", say=says.append,
                               save=lambda s: pytest.fail("저장하면 안 됨"), interactive=True, **kw) == 1
     assert all("admin_unlock.bat" in x for x in says)
+
+
+# -- 순서: 인증 앱(있으면 기본) → GitHub 승인 코드 → 소유자 토큰(마지막 수단) -------------------
+class _Down(report.ReportCode):
+    def send(self, key, **kw):
+        raise report.ReportError("GitHub 닿지 않음")
+
+
+def _down(w):
+    w.core.approval = _Down("o", "r")
+    assert w.enter() == "done"
+    st, b = w.req("POST", "/api/alfred/run", {"action": "login"})
+    assert st == 403
+    return w.req("POST", "/api/approve/request", {})
+
+
+def test_owner_token_is_not_offered_while_an_authenticator_exists():
+    w = World()
+    st, b = _down(w)
+    assert st == 502 and b["totp"] is True and b["token"] is False and b["console"] is False
+    assert w.req("POST", "/api/approve/token", {"token": "ghp_" + "a" * 36})[0] == 409
+    assert w.req("POST", "/api/approve/totp", {"code": w.code()})[0] == 200           # 인증 앱으로 승인
+    pend = w.core.console({"op": "pending"})
+    r = w.core.console({"op": "owner_token", "id": "x" * 8, "token": "ghp_" + "a" * 36})
+    assert r["ok"] is False and "마지막 수단" in r["message"] and pend["ok"]
+
+
+def test_owner_token_only_when_there_is_no_authenticator_and_github_fails():
+    w = World(secret="")
+    st, b = _down(w)
+    assert st == 502 and b["totp"] is False and b["token"] is True
+
+
+def test_dialog_starts_with_the_authenticator_when_it_exists():
+    from pathlib import Path
+    js = (Path(core.__file__).with_name("static") / "common.js").read_text(encoding="utf-8")
+    assert "if(by.totp)useApp();else ask();" in js
+    assert js.index("r.data.totp") < js.index("r.data.token")                          # 토큰보다 인증 앱을 먼저
