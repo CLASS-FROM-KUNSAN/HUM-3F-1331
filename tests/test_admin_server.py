@@ -612,6 +612,29 @@ def test_revoke_confirms_with_github_and_never_raises():
     assert owner_token.revoke(TOKEN, post=lambda t: 202, http=down, sleep=lambda s: None) == owner_token.REQUESTED
 
 
+class MovedApi(FakeApi):
+    """config 의 옛 이름 → 301 + /repositories/<번호>."""
+
+    def __init__(self, url="https://api.github.com/repositories/42", new_id=42):
+        super().__init__()
+        self.url, self.repo = url, {**self.repo, "id": new_id, "full_name": "owner/New-Name"}
+
+    def __call__(self, path, token):
+        if path == "/repos/o/r":
+            self.calls.append(path)
+            return 301, {"x-oauth-scopes": self.scopes}, {"message": "Moved Permanently", "url": self.url}
+        return super().__call__(path, token)
+
+
+def test_owner_token_follows_a_moved_repository_once():
+    api = MovedApi()
+    assert owner_token.verify(TOKEN, "o", "r", http=api, server_token=lambda: "").login == "owner"
+    assert api.calls == ["/user", "/repos/o/r", "/repositories/42"]
+    for bad in (MovedApi(url="https://evil.example/repositories/42"), MovedApi(new_id=43)):
+        with pytest.raises(owner_token.TokenError):
+            owner_token.verify(TOKEN, "o", "r", http=bad, server_token=lambda: "")
+
+
 def test_owner_token_accepts_org_admin_and_rejects_bad_kinds():
     api = FakeApi()
     api.repo = {"full_name": "O/r", "owner": {"id": 9, "type": "Organization"}, "permissions": {"admin": True, "push": True}}

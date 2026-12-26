@@ -106,6 +106,14 @@ def _scopes(headers: dict) -> set[str]:
     return {s.strip() for s in headers.get("x-oauth-scopes", "").split(",") if s.strip()}
 
 
+def _moved_id(code: int, body: dict) -> int | None:
+    """저장소가 옮겨졌다는 답(301/307/308 + api.github.com/repositories/<번호>)이면 그 번호. 다른 곳으로는 따라가지 않음."""
+    if code not in (301, 307, 308):
+        return None
+    m = re.fullmatch(re.escape(API) + r"/repositories/(\d+)", str(body.get("url", "")))
+    return int(m.group(1)) if m else None
+
+
 def verify(token: str, owner: str, repo: str, *, http: Callable[[str, str], tuple[int, dict, dict]] = _http,
            server_token: Callable[[], str] = _server_token) -> Owner:
     if token.startswith("github_pat_"):
@@ -120,6 +128,9 @@ def verify(token: str, owner: str, repo: str, *, http: Callable[[str, str], tupl
         if code1 == 401:
             raise TokenError("GitHub이 토큰을 거부했습니다. 만료됐거나 이미 폐기된 토큰입니다.")
         code2, head2, info = http(f"/repos/{owner}/{repo}", token)
+        moved = _moved_id(code2, info)
+        if moved is not None:                        # 이름이 바뀌었거나 옮긴 저장소: GitHub 이 알려 준 번호로 한 번만 따라감
+            code2, head2, info = http(f"/repositories/{moved}", token)
     except TokenError:
         raise
     except Exception:  # noqa: BLE001 — 예외 글에 요청 내용이 섞일 수 있어 이어 붙이지 않음
@@ -135,7 +146,8 @@ def verify(token: str, owner: str, repo: str, *, http: Callable[[str, str], tupl
         raise TokenError(f"토큰 권한이 모자랍니다: {', '.join(sorted(lacks))}. repo 와 workflow 를 켜고 다시 만드세요.")
     host, can = info.get("owner") or {}, info.get("permissions") or {}
     uid, login = user.get("id"), str(user.get("login") or "")
-    if str(info.get("full_name", "")).lower() != f"{owner}/{repo}".lower() or not isinstance(uid, int) or not login:
+    same = (info.get("id") == moved) if moved is not None else         str(info.get("full_name", "")).lower() == f"{owner}/{repo}".lower()
+    if not same or not isinstance(uid, int) or not login:
         raise TokenError("GitHub 의 두 답이 서로 맞지 않아 확인하지 않았습니다.")
     if can.get("admin") is not True or can.get("push") is not True:
         raise TokenError(f"{login} 계정은 이 저장소의 관리자가 아닙니다. 소유자 계정으로 토큰을 만드세요.")
