@@ -58,6 +58,10 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
   - '비공개 취약점 보고' 가 꺼져 있으면 토큰으로 켬. 켜면 **누구나** 그 저장소에 비공개 보고를 보낼 수 있게 됨.
   - 필요한 것: 공개 저장소, 관리자 계정의 토큰(classic `repo`, 또는 fine-grained 의 Repository security advisories
     쓰기 + Administration 쓰기). GitHub 에 닿지 않으면 위 작업들은 **막힌 채** 있음.
+  - **코드를 못 올리면**(취약점 보고를 켤 수 없음·토큰 권한 부족 등) 저장소 소유자의 GitHub classic 토큰(`repo` +
+    `workflow`)을 물음. `/user` 와 `/repos/<owner>/<repo>` 두 답을 숫자 ID·역할·권한으로 맞춰 보고, 맞으면 같은 5분 승인.
+    조직 저장소는 저장소 관리자인지 봄. 토큰은 저장·기록하지 않고, 끝나면 **폐기하라고** 안내함. 서버 PC 에 저장된
+    토큰과 fine-grained 토큰은 받지 않음.
   - 그 권고는 게시(Publish)하지 마세요. 게시되거나 닫혀 있으면 서버가 쓰지 않고 새로 만듭니다.
 - **신원 게이트**: 점검을 통과한 세션 파일의 지문을 기억해, 파일이 바뀌면 시크릿 업로드를 다시 잠금.
 - 작업은 허용 목록만, 인자는 검사 뒤 목록으로 전달(셸 없음). 로그는 토큰·메일·경로·IP 를 가려서 보냄.
@@ -72,4 +76,4 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
 모두 게이트 통과가 필요합니다(아니면 401 `gate`). 승인이 필요하면 403 `approve`.
 `GET /api/overview` · `GET /api/alfred?since=N` · `POST /api/alfred/run {action,opts}` · `POST /api/alfred/stop`
 · `GET·POST /api/timetable`(저장은 읽을 때 받은 `base` 를 같이 보냄, 그사이 바뀌었으면 409 `conflict`)
-· `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.
+· `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/approve/token {token}`(코드를 못 올렸을 때만) · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.

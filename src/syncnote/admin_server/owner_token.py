@@ -1,0 +1,100 @@
+"""소유자 토큰 확인 — 승인 코드를 GitHub 에 올리지 못했을 때만 쓰는 다른 길.
+
+사용자가 방금 만든 GitHub 토큰(classic, repo + workflow)을 받아, 저장소 주인인지 GitHub 에 두 번 물어 맞춰 봅니다.
+토큰은 이 함수가 끝나면 버립니다: 저장·기록·재사용하지 않고, 확인에만(GET) 씁니다. 폐기는 사용자가 합니다.
+
+- /user : 토큰 주인이 누구인가, 토큰 권한(X-OAuth-Scopes)
+- /repos/<owner>/<repo> : 그 저장소의 주인이 누구인가, 토큰 주인의 역할, 토큰 권한(다시)
+이름은 바뀔 수 있어 숫자 ID 로 비교합니다. 조직 저장소는 '주인' 이 사람이 아니므로 저장소 관리자인지 봅니다.
+"""
+
+from __future__ import annotations
+
+import hmac
+import re
+from collections.abc import Callable
+from dataclasses import dataclass
+
+API = "https://api.github.com"
+NEED = {"repo", "workflow"}
+_CLASSIC = re.compile(r"ghp_[A-Za-z0-9]{36,251}")
+
+
+class TokenError(RuntimeError):
+    """확인 실패. counts=False 면 틀린 횟수로 세지 않음(연결 문제 등). 글은 화면에 그대로 보임."""
+
+    def __init__(self, message: str, *, counts: bool = True) -> None:
+        super().__init__(message)
+        self.counts = counts
+
+
+@dataclass
+class Owner:
+    login: str
+    expires: bool            # 만료일이 있는 토큰인가(없으면 폐기 안내를 더 세게)
+
+
+def _http(path: str, token: str) -> tuple[int, dict, dict]:
+    import requests  # type: ignore
+
+    def auth(r):                                     # 함수로 넘겨 .netrc 가 끼어들지 않게
+        r.headers["Authorization"] = f"Bearer {token}"
+        return r
+
+    r = requests.get(API + path, auth=auth, timeout=15, allow_redirects=False,
+                     headers={"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"})
+    try:
+        body = r.json()
+    except ValueError:
+        body = {}
+    return r.status_code, {k.lower(): v for k, v in r.headers.items()}, body if isinstance(body, dict) else {}
+
+
+def _server_token() -> str:
+    from .. import secrets
+    try:
+        return secrets.get("github", required=False) or ""
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _scopes(headers: dict) -> set[str]:
+    return {s.strip() for s in headers.get("x-oauth-scopes", "").split(",") if s.strip()}
+
+
+def verify(token: str, owner: str, repo: str, *, http: Callable[[str, str], tuple[int, dict, dict]] = _http,
+           server_token: Callable[[], str] = _server_token) -> Owner:
+    if token.startswith("github_pat_"):
+        raise TokenError("fine-grained 토큰은 권한을 확인할 수 없습니다. classic 토큰을 만들어 넣으세요.", counts=False)
+    if not _CLASSIC.fullmatch(token):
+        raise TokenError("GitHub classic 토큰 모양이 아닙니다. ghp_ 로 시작하는 값을 그대로 붙여 넣으세요.", counts=False)
+    mine = server_token()
+    if mine and hmac.compare_digest(token.encode(), mine.encode()):
+        raise TokenError("서버 PC에 저장된 토큰으로는 확인할 수 없습니다. 새 토큰을 만들어 넣으세요.")
+    try:
+        code1, head1, user = http("/user", token)
+        if code1 == 401:
+            raise TokenError("GitHub이 토큰을 거부했습니다. 만료됐거나 이미 폐기된 토큰입니다.")
+        code2, head2, info = http(f"/repos/{owner}/{repo}", token)
+    except TokenError:
+        raise
+    except Exception:  # noqa: BLE001 — 예외 글에 요청 내용이 섞일 수 있어 이어 붙이지 않음
+        raise TokenError("GitHub에 연결하지 못해 토큰을 확인하지 못했습니다. 잠시 뒤 다시 시도하세요.",
+                         counts=False) from None
+    if code1 != 200:
+        raise TokenError(f"GitHub이 토큰 주인을 알려 주지 않았습니다({code1}). 잠시 뒤 다시 시도하세요.", counts=False)
+    if code2 != 200:
+        raise TokenError(f"이 토큰으로 {owner}/{repo} 저장소를 찾을 수 없습니다. config.toml 의 [github] owner 와 repo, "
+                         "토큰을 만든 계정을 확인하세요.")
+    lacks = NEED - (_scopes(head1) & _scopes(head2))
+    if lacks:
+        raise TokenError(f"토큰 권한이 모자랍니다: {', '.join(sorted(lacks))}. repo 와 workflow 를 켜고 다시 만드세요.")
+    host, can = info.get("owner") or {}, info.get("permissions") or {}
+    uid, login = user.get("id"), str(user.get("login") or "")
+    if str(info.get("full_name", "")).lower() != f"{owner}/{repo}".lower() or not isinstance(uid, int) or not login:
+        raise TokenError("GitHub 의 두 답이 서로 맞지 않아 확인하지 않았습니다.")
+    if can.get("admin") is not True or can.get("push") is not True:
+        raise TokenError(f"{login} 계정은 이 저장소의 관리자가 아닙니다. 소유자 계정으로 토큰을 만드세요.")
+    if host.get("type") != "Organization" and host.get("id") != uid:
+        raise TokenError(f"{login} 계정은 이 저장소의 소유자가 아닙니다. {owner} 계정으로 토큰을 만드세요.")
+    return Owner(login, bool(head1.get("github-authentication-token-expiration")))

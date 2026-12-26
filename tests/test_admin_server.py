@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from syncnote.admin_server import apps, checks, gate, link, report
+from syncnote.admin_server import apps, checks, gate, link, owner_token, report
 from syncnote.admin_server.audit import Audit
 from syncnote.admin_server.gate import Gatekeeper
 from syncnote.admin_server.server import make_server
@@ -367,6 +367,28 @@ class FakeGitHub:
         return self.items[-1]["description"].splitlines()[0].removeprefix("# ")
 
 
+TOKEN, SERVER_TOKEN = "ghp_" + "a" * 36, "ghp_" + "s" * 36
+
+
+class FakeApi:
+    """GET /user · /repos/o/r 흉내."""
+
+    def __init__(self):
+        self.user = {"id": 7, "login": "owner"}
+        self.repo = {"full_name": "o/r", "owner": {"id": 7, "type": "User"}, "permissions": {"admin": True, "push": True}}
+        self.scopes, self.expires, self.status, self.calls = "repo, workflow", True, {}, []
+
+    def __call__(self, path, token):
+        self.calls.append(path)
+        kind = "user" if path == "/user" else "repo"
+        if self.status.get(kind) == "down":
+            raise RuntimeError(f"offline {token}")
+        head = {"x-oauth-scopes": self.scopes}
+        if self.expires:
+            head["github-authentication-token-expiration"] = "2026-12-27 00:00:00 UTC"
+        return self.status.get(kind, 200), head, getattr(self, kind)
+
+
 def approve(c, web):
     """승인이 필요한 작업에 막힌 뒤 코드를 받아 넣음."""
     assert run(c, "login").status == 403
@@ -405,14 +427,15 @@ def web(tmp_path):
         return subprocess.Popen([sys.executable, "-c", code], **kw)
 
     runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
-    gh = FakeGitHub()
+    gh, api = FakeGitHub(), FakeApi()
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
                     alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
-                    approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit)
+                    approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit,
+                    token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN))
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "gk": gk,
+    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "api": api, "gk": gk,
            "audit": audit, "runner": runner}
     yield s
     runner.stop()
@@ -502,6 +525,72 @@ def test_code_fails_closed_when_github_is_unreachable(web):
     assert r.status == 502 and "offline" not in r.json["message"]
     assert c.req("POST", "/api/approve", {"code": "00000000"}).status == 410
     assert run(c, "login").status == 403 and web.x["calls"] == []
+
+
+def test_owner_token_only_when_the_code_cannot_be_sent(web):
+    c, gh, api = enter(web), web.x["gh"], web.x["api"]
+    run(c, "login")
+    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409 and api.calls == []
+    assert c.req("POST", "/api/approve/request", {}).status == 200
+    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 코드가 올라갔으면 닫힘
+    gh.down = True
+    c2 = enter(web)
+    run(c2, "secret")
+    r = c2.req("POST", "/api/approve/request", {})
+    assert r.status == 502 and r.json["token"] and (r.json["owner"], r.json["repo"]) == ("o", "r")
+    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 세션마다 따로
+    r = c2.req("POST", "/api/approve/token", {"token": f" {TOKEN}\n"})
+    assert r.status == 200 and r.json == {"approved": r.json["approved"], "login": "owner", "expires": True}
+    assert api.calls == ["/user", "/repos/o/r"]
+    assert c2.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 한 번뿐
+    assert run(c2, "cloud", dry_run=False).status == 202
+    settle(c2)
+    everything = web.x["audit"].path.read_text(encoding="utf-8") + str(web.x["gk"]._sessions) + str(vars(web.x["runner"]))
+    assert TOKEN not in everything and "owner 확인" in everything
+
+
+def test_wrong_owner_tokens_lock_but_network_errors_do_not(web):
+    c, api = enter(web), web.x["api"]
+    web.x["gh"].down = True
+    run(c, "login")
+    c.req("POST", "/api/approve/request", {})
+    api.status["user"] = "down"
+    for _ in range(gate.MAX_FAILS + 1):
+        r = c.req("POST", "/api/approve/token", {"token": TOKEN})
+        assert r.status == 422 and TOKEN not in r.json["message"]
+    api.status["user"] = 401
+    for _ in range(gate.MAX_FAILS - 1):
+        assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 422
+    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 423
+    assert run(c, "login").status == 403
+
+
+@pytest.mark.parametrize("change", [
+    {"scopes": "repo"}, {"scopes": "workflow"}, {"scopes": ""}, {"scopes": "public_repo, workflow"},
+    {"user": {"id": 8, "login": "owner"}}, {"user": {}}, {"user": {"login": "owner"}},
+    {"repo": {"full_name": "o/r", "owner": {"id": 7, "type": "User"}, "permissions": {"admin": False, "push": True}}},
+    {"repo": {"full_name": "o/r", "owner": {"id": 7, "type": "User"}}},
+    {"repo": {"full_name": "x/r", "owner": {"id": 7, "type": "User"}, "permissions": {"admin": True, "push": True}}},
+    {"repo": {"full_name": "o/r", "owner": {"id": 9, "type": "Organization"}, "permissions": {"push": True}}},
+    {"status": {"repo": 404}}, {"status": {"repo": 301}}, {"status": {"user": 403}}])
+def test_owner_token_cross_checks(change):
+    api = FakeApi()
+    for k, v in change.items():
+        setattr(api, k, v)
+    with pytest.raises(owner_token.TokenError):
+        owner_token.verify(TOKEN, "o", "r", http=api, server_token=lambda: "")
+
+
+def test_owner_token_accepts_org_admin_and_rejects_bad_kinds():
+    api = FakeApi()
+    api.repo = {"full_name": "O/r", "owner": {"id": 9, "type": "Organization"}, "permissions": {"admin": True, "push": True}}
+    api.expires = False
+    assert owner_token.verify(TOKEN, "o", "r", http=api, server_token=lambda: "") == owner_token.Owner("owner", False)
+    api.calls.clear()
+    for bad in ("", "github_pat_" + "a" * 60, "gho_" + "a" * 36, TOKEN + "\nX", SERVER_TOKEN):
+        with pytest.raises(owner_token.TokenError):
+            owner_token.verify(bad, "o", "r", http=api, server_token=lambda: SERVER_TOKEN)
+    assert api.calls == []                                                              # 모양이 틀리면 보내지도 않음
 
 
 def _send(rc, key="s"):

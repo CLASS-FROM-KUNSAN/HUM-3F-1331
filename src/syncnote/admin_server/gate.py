@@ -35,6 +35,7 @@ class Session:
     student: str = ""
     pc_user: str = ""
     approved_until: float = 0.0
+    token_open: bool = False        # 코드를 못 올려 소유자 토큰 확인이 열렸나
     wants: str = ""                 # 승인 때문에 막힌 마지막 작업(코드 요청에 적음)
 
     def public(self, *, server: str, device: dict) -> dict:
@@ -90,10 +91,11 @@ class Gatekeeper:
         with self._lock:
             if not ok:
                 s.step, s.device_name, s.student, s.pc_user = "device", "", "", ""
-                s.approved_until = 0.0
+                s.approved_until, s.token_open, s.wants = 0.0, False, ""
                 return
             if s.device_name and s.device_name != name:
                 s.student, s.pc_user, s.approved_until = "", "", 0.0
+                s.token_open, s.wants = False, ""
                 s.step = "device"
             s.device_name = name
             if s.step == "device":

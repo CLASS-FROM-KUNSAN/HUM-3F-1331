@@ -33,27 +33,44 @@ function askApproval(what){
     const d=el("dialog"),h=el("h2","","승인이 필요한 작업"),p=el("p","sub",what),f=el("div","dialog-body"),
       n=el("p","note"),nt=el("span"),link=el("a","btn btn-block","GitHub에서 코드 보기"),
       box=el("div","field"),l=el("label","","승인 코드 8자리"),i=el("input","key"),e=el("p","err"),a=el("div","dialog-acts"),
-      again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
+      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
     h.id="ap-h";d.setAttribute("aria-labelledby","ap-h");n.append(nt);n.setAttribute("role","status");
-    i.id="ap-code";l.htmlFor=i.id;i.inputMode="numeric";i.autocomplete="one-time-code";i.maxLength=8;
+    i.id="ap-code";l.htmlFor=i.id;
+    make.href="https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once";make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
     link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
     e.setAttribute("role","alert");e.hidden=true;again.type=no.type=go.type="button";
-    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,box,e,a);d.append(f);document.body.append(d);
-    let ok=false;
+    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,a);d.append(f);document.body.append(d);
+    let ok=false,byToken=false;
+    /* 입력칸 하나를 코드용/토큰용으로 바꿔 씀 */
+    const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
+      i.type=t?"password":"text";i.inputMode=t?"text":"numeric";i.autocomplete=t?"off":"one-time-code";i.maxLength=t?255:8;i.spellcheck=false;go.textContent=t?"토큰 확인":"승인"};
+    /* 토큰으로 승인된 뒤: 폐기하라고 알리고, 확인을 눌러야 작업을 이어 감 */
+    const revoke=r=>{
+      ok=true;showApproval(r.approved);h.textContent="토큰을 지금 폐기하세요";
+      p.textContent=`${r.login} 계정으로 확인했습니다. 서버는 토큰을 저장하지 않았고 더 쓰지 않습니다.`;
+      note("warn",(r.expires?"":"이 토큰은 만료일이 없어 지우지 않으면 계속 쓸 수 있습니다. ")+"GitHub 토큰 목록에서 sync-note-once 옆의 Delete를 누르세요.");
+      make.textContent="토큰 목록 열기";make.href="https://github.com/settings/tokens";
+      box.remove();again.remove();no.remove();say("");go.textContent="폐기했습니다. 계속";go.disabled=false;make.focus();
+    };
     const say=t=>{e.textContent=t;e.hidden=!t};
     const note=(tone,t)=>{n.dataset.tone=tone;nt.textContent=t};
     const locked=r=>`여러 번 틀려 잠겼습니다. ${Math.ceil(r.data.retry_after/60)}분 뒤에 다시 시도하세요.`;
     const ask=async()=>{
-      say("");i.value="";link.hidden=true;again.disabled=go.disabled=i.disabled=true;
+      say("");i.value="";mode(false);again.disabled=go.disabled=i.disabled=true;
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
       const r=await call("/api/approve/request",{});again.disabled=false;
+      if(r.status===502&&r.data.token){
+        mode(true);note("bad",`${failText(r)} 대신 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 만료일은 가장 짧게 고르세요.`);
+        go.disabled=i.disabled=false;i.focus();return}
       if(r.status!==200){note("bad",r.status===423?locked(r):failText(r));return}
       note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.`);
       link.href=r.data.url;link.hidden=false;go.disabled=i.disabled=false;i.focus();
     };
     const send=async()=>{
-      if(go.disabled)return; const code=i.value.trim();if(!code){say("승인 코드를 입력하세요.");i.focus();return}
-      go.disabled=true;const r=await call("/api/approve",{code});go.disabled=false;i.value="";
+      if(go.disabled)return; if(ok){d.close();return}
+      const code=i.value.trim();if(!code){say(byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
+      go.disabled=true;const r=await (byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";
+      if(r.status===200&&byToken){revoke(r.data);return}
       if(r.status===200){ok=true;showApproval(r.data.approved);d.close();return}
       if(r.status===401)say(`승인 코드가 맞지 않습니다. ${r.data.left}번 더 틀리면 잠깁니다.`);
       else if(r.status===423)say(locked(r));

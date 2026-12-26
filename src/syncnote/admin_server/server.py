@@ -21,7 +21,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from ..logging_setup import get as get_logger
-from . import apps, checks, link
+from . import apps, checks, link, owner_token
 from .audit import Audit
 from .gate import Gatekeeper
 from .report import ReportCode, ReportError, forget_old_key
@@ -34,7 +34,7 @@ STATIC_FILES = {"tokens.css": _CSS, "ui.css": _CSS, "gate.js": _JS, "common.js":
                 "alfred.js": _JS, "timetable.js": _JS}
 APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html"}
 API_GET = ("/api/overview", "/api/alfred", "/api/timetable")
-API_POST = ("/api/approve/request", "/api/approve", "/api/alfred/run", "/api/alfred/stop", "/api/timetable", "/api/sessions/revoke")
+API_POST = ("/api/approve/request", "/api/approve/token", "/api/approve", "/api/alfred/run", "/api/alfred/stop", "/api/timetable", "/api/sessions/revoke")
 COOKIE = "sn_admin"
 MAX_BODY = 4096
 MAX_BODY_TIMETABLE = 128 * 1024
@@ -47,7 +47,7 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 student_check: Callable[[str, str], bool] = checks.check_student,
                 pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
                 alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
-                approval: ReportCode | None = None, audit: Audit | None = None,
+                approval: ReportCode | None = None, token_check=owner_token.verify, audit: Audit | None = None,
                 ssl_ctx: ssl.SSLContext | None = None) -> ThreadingHTTPServer:
     """서버를 만듦(아직 serve_forever 전). 테스트는 device_check 를 바꿔 127.0.0.1 에 띄웁니다."""
     secure = ssl_ctx is not None
@@ -160,7 +160,7 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 return None
             s, d = got
             who = {"device": d.name, "ip": self.ip}
-            if path in ("/api/approve", "/api/approve/request"):
+            if path in ("/api/approve", "/api/approve/request", "/api/approve/token"):
                 wait = gatekeeper.locked(self.ip, "approve")
                 if wait:
                     return self._json(423, {"retry_after": wait})
@@ -172,9 +172,32 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                         sent = approval.send(key, what=s.wants, **who)
                     except ReportError as exc:
                         audit.add("승인 코드", ok=False, detail="보내지 못함", **who)
-                        return self._json(502, {"error": "report", "message": str(exc)})
+                        s.token_open = approval.configured()             # 맞춰 볼 저장소가 있을 때만
+                        return self._json(502, {"error": "report", "message": str(exc), "token": s.token_open,
+                                                "owner": approval.owner, "repo": approval.repo})
+                    s.token_open = False
                     audit.add("승인 코드", detail=f"보냄 · {s.wants}", **who)
                     return self._json(200, sent)
+                if path == "/api/approve/token":
+                    if not s.token_open or not s.wants:
+                        return self._json(409, {"error": "closed", "message": "승인 코드를 먼저 요청하세요. 토큰은 코드를 "
+                                                "올리지 못했을 때만 받습니다."})
+                    try:
+                        who_is = token_check(str(data.get("token", "")).strip(), approval.owner, approval.repo)
+                    except owner_token.TokenError as exc:
+                        audit.add("소유자 토큰", ok=False, detail="확인 실패", **who)
+                        left, lock = gatekeeper.fail(self.ip, "approve") if exc.counts else (0, 0)
+                        if lock:
+                            return self._json(423, {"retry_after": lock})
+                        return self._json(422, {"error": "token", "message": str(exc)})
+                    finally:
+                        data.clear()                     # 토큰을 더 들고 있지 않음
+                    gatekeeper.passed(self.ip, "approve")
+                    gatekeeper.approve(s)
+                    s.wants, s.token_open = "", False
+                    audit.add("소유자 토큰", detail=f"{who_is.login} 확인 · 5분 승인", **who)
+                    return self._json(200, {"approved": gatekeeper.approved(s), "login": who_is.login,
+                                            "expires": who_is.expires})
                 if not approval.waiting(key):
                     return self._json(410, {"error": "expired"})
                 if not approval.check(key, str(data.get("code", ""))):
