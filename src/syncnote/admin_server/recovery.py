@@ -22,7 +22,7 @@ from pathlib import Path
 
 from . import seal
 from .local import Tries
-from .questions import Book, draw
+from .questions import THEMES, Book, draw
 
 LEAST, MOST = 5, 10
 SHOW = 10                              # 검은 창에서 한 번에 보여 주는 질문 수
@@ -48,6 +48,19 @@ def why_bad_question(q: str) -> str:
 
 def why_same_question(q: str, others: list[str]) -> str:
     return "이미 고른 질문입니다." if norm_answer(q) in {norm_answer(o) for o in others} else ""
+
+
+def why_other_theme(q: str, theme: str, book: Book) -> str:
+    """질문 하나는 주제 하나에만. 다른 주제의 질문을 이 주제로 넣지 못하게."""
+    if theme not in THEMES:
+        return "주제를 고르세요."
+    real = book.theme_of(q)
+    return f"이 질문은 '{real}' 주제에 있습니다." if real and real != theme else ""
+
+
+def why_same_theme(theme: str, others: list[str]) -> str:
+    """한 사람이 한 주제의 답을 다 알아도 질문 하나만 맞히게."""
+    return f"'{theme}' 주제는 이미 골랐습니다. 주제마다 질문 하나만 고를 수 있습니다." if theme in others else ""
 
 
 def why_weak(question: str, answer: str, others: list[str], *, known: tuple[str, ...] = ()) -> str:
@@ -79,6 +92,9 @@ def _save_pepper(v: str) -> None:
         store.remove("admin_recovery")
 
 
+Pick = tuple[str, str, str]                            # (질문, 답, 주제)
+
+
 class Recovery:
     def __init__(self, state: Path, *, pepper: Callable[[], str] = _pepper,
                  save_pepper: Callable[[str], None] = _save_pepper, now: Callable[[], float]) -> None:
@@ -102,7 +118,7 @@ class Recovery:
             d = json.loads(self.path.read_text(encoding="utf-8"))
             items, mac = d["items"], d["mac"]
             good = (bool(pepper) and isinstance(items, list) and LEAST <= len(items) <= MOST
-                    and all(set(i) == {"q", "salt", "hash"} and all(isinstance(v, str) for v in i.values()) for i in items)
+                    and all(set(i) - {"theme"} == {"q", "salt", "hash"} and all(isinstance(v, str) for v in i.values()) for i in items)
                     and hmac.compare_digest(str(mac).encode(), self._mac(pepper, items).encode()))
             return items if good else None
         except FileNotFoundError:
@@ -118,14 +134,26 @@ class Recovery:
     def questions(self) -> list[str]:
         return [i["q"] for i in self._items() or []]
 
-    def save(self, pairs: list[tuple[str, str]]) -> None:
-        if not LEAST <= len(pairs) <= MOST:
+    def apart(self) -> bool:
+        """질문마다 주제가 다른지. 주제 규칙이 생기기 전에 정한 질문은 지금 목록에서 주제를 찾아봄."""
+        themes = [i.get("theme") or self.book.theme_of(i["q"]) for i in self._items() or []]
+        return bool(themes) and all(themes) and len(set(themes)) == len(themes)
+
+    def save(self, picks: list[Pick]) -> None:
+        """[(질문, 답, 주제)]. 창과 검은 창이 먼저 막지만, 규칙은 여기서 한 번 더 지킴."""
+        if not LEAST <= len(picks) <= MOST:
             raise ValueError("보안 질문 수")
+        seen: list[str] = []
+        for q, _, theme in picks:
+            why = why_other_theme(q, theme, self.book) or why_same_theme(theme, seen)
+            if why:
+                raise ValueError(why)
+            seen.append(theme)
         pepper = secrets.token_hex(32)
         items = []
-        for q, a in pairs:
+        for q, a, theme in picks:
             salt = secrets.token_hex(16)
-            items.append({"q": q, "salt": salt, "hash": self._hash(pepper, salt, a)})
+            items.append({"q": q, "theme": theme, "salt": salt, "hash": self._hash(pepper, salt, a)})
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".new")
         tmp.write_text(json.dumps({"items": items, "mac": self._mac(pepper, items)}, ensure_ascii=False), encoding="utf-8")
@@ -173,30 +201,38 @@ def _in_window(what: str, *args, say: Callable[[str], None]):
 
 
 def choose(*, ask: Callable[[str], str], hidden: Callable[[str], str], say: Callable[[str], None],
-           known: tuple[str, ...] = (), book: Book) -> list[tuple[str, str]]:
+           known: tuple[str, ...] = (), book: Book) -> list[Pick]:
     """질문 5개 이상을 정하게 함. 그만두는 길은 창 닫기·Ctrl+C 뿐(그러면 인증 앱도 등록되지 않음)."""
     known = (*known, getpass.getuser(), socket.gethostname())
     done, got = _in_window("choose", book, known, say=say)
     if done:
         return got
     say(f"\n폰을 잃어버렸을 때를 위해 보안 질문을 {LEAST}개 이상 정합니다. 정하지 않으면 인증 앱을 등록할 수 없습니다."
+        "\n질문마다 주제가 달라야 합니다. 한 사람이 한 주제의 답을 다 알아도 하나만 맞히게 하기 위해서입니다."
         "\n나만 아는 것으로 고르세요. 학교·생일·고향처럼 다른 사람이 찾을 수 있는 답은 피하세요."
         "\n띄어쓰기와 문장부호는 나중에 달라도 됩니다. 답은 화면에 보이지 않고, 저장도 알아볼 수 없게 합니다.")
-    shown: list[str] = []
-    pairs: list[tuple[str, str]] = []
+    shown: list[tuple[str, str]] = []                  # (질문, 주제) — 주제마다 하나
+    pairs: list[Pick] = []
     while len(pairs) < MOST:
+        left = [t for t in THEMES if t not in {p[2] for p in pairs}]
         if len(pairs) >= LEAST and ask(f"{len(pairs)}개를 정했습니다. 하나 더 정할까요? (Y/N) ").strip().lower() not in ("y", "yes", "ㅛ"):
             break
         if not shown:
-            shown = draw(SHOW, [q for q in book.all() if q not in {p[0] for p in pairs}])
-            say("\n" + "\n".join(f"  {n}. {q}" for n, q in enumerate(shown, 1)))
+            shown = [(draw(1, book.all(t))[0], t) for t in draw(SHOW, left)]
+            say("\n" + "\n".join(f"  {n}. [{t}] {q}" for n, (q, t) in enumerate(shown, 1)))
         raw = ask(f"\n질문 {len(pairs) + 1} — 위의 번호나 직접 쓴 질문(다시 뽑으려면 0): ").strip()
         num = int(raw) if raw.isascii() and raw.isdecimal() else -1
         if num == 0:
             shown = []
             continue
-        q = shown[num - 1] if 1 <= num <= len(shown) else norm_question(raw)
+        q, theme = shown[num - 1] if 1 <= num <= len(shown) else (norm_question(raw), "")
         why = why_bad_question(q) or why_same_question(q, [p[0] for p in pairs])
+        theme = theme or book.theme_of(q)
+        if not why and not theme:
+            say("\n" + "\n".join(f"  {n}. {t}" for n, t in enumerate(left, 1)))
+            n = ask("  이 질문은 어느 주제인가요? 번호: ").strip()
+            theme = left[int(n) - 1] if n.isascii() and n.isdecimal() and 1 <= int(n) <= len(left) else ""
+        why = why or why_other_theme(q, theme, book) or why_same_theme(theme, [p[2] for p in pairs])
         if why:
             say(why)
             continue
@@ -208,8 +244,8 @@ def choose(*, ask: Callable[[str], str], hidden: Callable[[str], str], say: Call
         if norm_answer(hidden("  한 번 더: ")) != a:
             say("두 답이 다릅니다. 이 질문을 다시 정하세요.")
             continue
-        book.add(q)                                    # 직접 쓴 질문은 다음에도 고를 수 있게
-        pairs.append((q, a))
+        book.add(q, theme)                             # 직접 쓴 질문은 다음에도 고를 수 있게
+        pairs.append((q, a, theme))
     return pairs
 
 
