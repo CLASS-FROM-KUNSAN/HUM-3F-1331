@@ -4,7 +4,7 @@
 `python -m syncnote admin-server` 를 띄웁니다. 주소는 `http://<이 PC 의 태일넷 IP>:8765`
 (설정으로 https) 이고, **같은 tailnet 에 로그인한 기기에서만** 열립니다.
 
-## 게이트 3개 (화면: `src/syncnote/admin_server/static/gate.*`)
+## 게이트 3개 (화면: `src/syncnote/admin_server/static/`, 모양 규칙은 [DESIGN.md](DESIGN.md))
 
 | 순서 | 게이트 | 확인 방법 |
 |---|---|---|

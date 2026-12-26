@@ -17,20 +17,21 @@ async function call(path,body){
   const r=await fetch(path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});
   return {status:r.status,data:await r.json().catch(()=>({}))};
 }
-function card(i,cls,mark){const e=$("#"+IDS[i]);e.className="gate "+cls;e.querySelector(".badge").textContent=mark;return e}
+function card(i,state,mark){const e=$("#"+IDS[i]);e.dataset.state=state;e.querySelector(".badge").textContent=mark;return e}
 function render(s){
   const n=NEXT[s.step]??0, d=s.device||{}, bad=!d.ok;
   $("#gates").hidden=n===3; $("#home").hidden=n!==3;
   $("#server").textContent=s.server?(n===3?s.server+"에 연결됨":s.server+"에 접속합니다"):"연결할 수 없음";
-  IDS.forEach((_,i)=>card(i,i<n?"done":i===n?(i===0&&bad?"fail":"now"):"",i<n?"✓":i===0&&bad?"!":String(i+1)));
-  const ds=$("#g-device .sum"); ds.replaceChildren();
+  IDS.forEach((_,i)=>card(i,i<n?"done":i===n?(i===0&&bad?"failed":"next"):"todo",i<n?"✓":i===0&&bad?"!":String(i+1)));
+  const ds=$("#g-device .step-sum"); ds.replaceChildren();
   if(d.ok){const b=document.createElement("b"),t=document.createElement("span");b.textContent=d.name;t.textContent=d.ip;t.className="num";ds.append(b,t)}
   else ds.textContent=d.ip?d.ip:"확인 실패";
   $("#device-fail").hidden=!bad; if(bad)$("#device-msg").textContent=REASON[d.reason]||REASON.not_tailnet;
-  $("#g-student .sum").textContent=n>1?s.student||"":""; $("#g-pc .sum").textContent="";
+  $("#g-student .step-sum").textContent=n>1?s.student||"":""; $("#g-pc .step-sum").textContent="";
   $("#f-student").hidden=n!==1; $("#f-pc").hidden=n!==2;
   $("#who").textContent=n===3?[s.pc_user,d.name].filter(Boolean).join(" · "):"";
-  if(n===1)$("#sid").focus(); if(n===2)$("#pcu").focus(); if(n===3)$(".apps a").focus({preventScroll:true});
+  if(n===3)$("#expired").hidden=true;
+  if(n===1)$("#sid").focus(); if(n===2)$("#pcu").focus(); if(n===3)$("#home a").focus({preventScroll:true});
 }
 async function load(){
   $("#retry").disabled=true;
@@ -39,7 +40,7 @@ async function load(){
 }
 const timers={};
 function wire(id,path,mismatch,read){
-  const f=$(id),err=f.querySelector(".err"),go=f.querySelector(".go"),label=go.textContent,inputs=[...f.querySelectorAll("input")],pw=inputs[1];
+  const f=$(id),err=f.querySelector(".err"),go=f.querySelector("[type=submit]"),label=go.textContent,inputs=[...f.querySelectorAll("input")],pw=inputs[1];
   const say=t=>{err.textContent=t;err.hidden=!t};
   const mark=v=>inputs.forEach(i=>v?i.setAttribute("aria-invalid","true"):i.removeAttribute("aria-invalid"));
   function lock(sec){
@@ -66,8 +67,11 @@ function wire(id,path,mismatch,read){
 }
 wire("#f-student","/api/gate/student","학번 또는 비밀번호가 맞지 않습니다.",i=>({id:i[0].value.trim(),password:i[1].value}));
 wire("#f-pc","/api/gate/pc","사용자명 또는 비밀번호가 맞지 않습니다.",i=>({user:i[0].value.trim(),password:i[1].value}));
-document.querySelectorAll(".pw button").forEach(b=>b.addEventListener("click",()=>{
+document.querySelectorAll("[data-pw]").forEach(b=>b.addEventListener("click",()=>{
   const i=b.previousElementSibling,on=i.type==="password";i.type=on?"text":"password";b.textContent=on?"숨김":"표시";b.setAttribute("aria-label",on?"비밀번호 숨김":"비밀번호 표시");i.focus()}));
 $("#retry").addEventListener("click",load);
 $("#logout").addEventListener("click",async()=>{try{render((await call("/api/gate/logout",{})).data)}catch{load()}});
+/* 관리 화면에서 401 로 돌아왔으면 왜 처음부터인지 알려 줌(common.js 가 표시를 남김) */
+if(location.search==="?expired"){$("#expired").hidden=false;history.replaceState(null,"","/")}
+try{if(sessionStorage.getItem("expired"))$("#expired").hidden=false;sessionStorage.removeItem("expired")}catch{/* 저장소를 못 쓰는 브라우저 */}
 load();

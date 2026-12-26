@@ -6,35 +6,44 @@
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="dark">
 <title>시간표 편집 · sync-note</title>
-<link rel="stylesheet" href="/static/gate.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/ui.css">
 </head>
 <body>
 <main class="week">
-  <header class="top"><a class="back" href="/">‹ 홈</a><div class="t"><h1>시간표 편집</h1><p class="server" id="server"></p></div><span class="pill" id="pill" role="status">확인 중…</span></header>
-  <p class="note bad" id="msg" role="alert" hidden></p>
-  <p class="note warn" id="clash" hidden></p>
-  <div class="bar"><h3>주간 시간표</h3><button type="button" class="btn main" id="add">수업 추가</button></div>
-  <div class="grid" id="grid"></div>
-  <div class="days" id="days"></div>
-  <h3>다음 녹화 <small class="hint">저장된 시간표 기준</small></h3>
-  <ul class="list" id="next"></ul>
-  <div class="bar" id="hol-bar"><h3>휴일 (녹화 안 함)</h3><button type="button" class="btn" id="addhol">휴일 추가</button></div>
-  <ul class="list" id="hols"></ul>
-  <div class="save" id="save" hidden><span>저장하지 않은 변경이 있습니다</span><button type="button" class="btn" id="undo">되돌리기</button><button type="button" class="btn main" id="dosave">저장</button></div>
-  <dialog id="ed" aria-labelledby="ed-h"><h2 id="ed-h">수업 추가</h2><div class="fs">
-    <div><label for="c-name">수업명</label><input id="c-name" maxlength="100" autocomplete="off"></div>
+  <div class="stack">
+    <header class="top"><a class="back" href="/">‹ 홈</a><div><h1>시간표 편집</h1><p class="sub" id="server"></p></div><span class="status" id="status" role="status">읽는 중…</span></header>
+    <div class="note" id="msg" role="alert" hidden></div>
+    <p class="note" id="approval" data-tone="info" hidden><span></span></p>
+    <p class="note" id="clash" data-tone="warn" hidden><span></span></p>
+  </div>
+  <section class="stack">
+    <div class="section-head"><h3>주간 시간표</h3><button type="button" class="btn btn-primary" id="add">수업 추가</button></div>
+    <div class="grid" id="grid"></div>
+    <div class="days" id="days"></div>
+  </section>
+  <section class="stack">
+    <div class="section-head"><h3>다음 녹화</h3><span class="sub">저장된 시간표 기준</span></div>
+    <ul class="list" id="next"></ul>
+  </section>
+  <section class="stack">
+    <div class="section-head"><h3>휴일 (녹화 안 함)</h3><button type="button" class="btn" id="addhol">휴일 추가</button></div>
+    <ul class="list" id="hols"></ul>
+  </section>
+  <div class="save" id="save" hidden><span>저장하지 않은 변경</span><button type="button" class="btn" id="undo">되돌리기</button><button type="button" class="btn btn-primary" id="dosave">저장</button></div>
+  <dialog id="ed" aria-labelledby="ed-h"><div class="dialog-body"><h2 id="ed-h">수업 추가</h2>
+    <div class="field"><label for="c-name">수업명</label><input id="c-name" maxlength="100" autocomplete="off"></div>
     <fieldset><legend>요일</legend><div class="pick" id="c-days"></div></fieldset>
-    <div class="two"><div><label for="c-start">시작</label><input id="c-start" type="time"></div><div><label for="c-end">종료</label><input id="c-end" type="time"></div></div>
-    <div class="two"><div><label for="c-room">강의실</label><input id="c-room" maxlength="100" autocomplete="off"></div><div><label for="c-prof">교수명</label><input id="c-prof" maxlength="100" autocomplete="off"></div></div>
-    <div class="two"><div><label for="c-id">eClass 과목코드</label><input id="c-id" maxlength="100" autocomplete="off"></div><div><label for="c-lang">언어</label><input id="c-lang" maxlength="100" autocomplete="off" placeholder="비우면 기본값"></div></div>
-    <fieldset><legend>색</legend><div class="cols" id="c-color"></div></fieldset>
-    <p class="err" id="ed-err" role="alert" hidden></p></div>
-    <div class="acts"><button type="button" class="btn del" id="ed-del">삭제</button><button type="button" class="btn" id="ed-no">취소</button><button type="button" class="btn main" id="ed-ok">확인</button></div></dialog>
-  <dialog id="hd" aria-labelledby="hd-h"><h2 id="hd-h">휴일 추가</h2><div class="fs">
-    <div><label for="h-day">날짜</label><input id="h-day" type="date"></div><div><label for="h-name">이름</label><input id="h-name" maxlength="100" autocomplete="off"></div>
-    <p class="err" id="hd-err" role="alert" hidden></p></div>
-    <div class="acts"><button type="button" class="btn" id="hd-no">취소</button><button type="button" class="btn main" id="hd-ok">추가</button></div></dialog>
+    <div class="two"><div class="field"><label for="c-start">시작</label><input id="c-start" type="time"></div><div class="field"><label for="c-end">종료</label><input id="c-end" type="time"></div></div>
+    <div class="two"><div class="field"><label for="c-room">강의실</label><input id="c-room" maxlength="100" autocomplete="off"></div><div class="field"><label for="c-prof">교수명</label><input id="c-prof" maxlength="100" autocomplete="off"></div></div>
+    <div class="two"><div class="field"><label for="c-id">eClass 과목코드</label><input id="c-id" maxlength="100" autocomplete="off"></div><div class="field"><label for="c-lang">언어</label><input id="c-lang" maxlength="100" autocomplete="off" placeholder="비우면 기본값"></div></div>
+    <fieldset><legend>색</legend><div class="swatches" id="c-color"></div></fieldset>
+    <p class="err" id="ed-err" role="alert" hidden></p>
+    <div class="dialog-acts"><button type="button" class="btn btn-danger" id="ed-del">삭제</button><button type="button" class="btn" id="ed-no">취소</button><button type="button" class="btn btn-primary" id="ed-ok">확인</button></div></div></dialog>
+  <dialog id="hd" aria-labelledby="hd-h"><div class="dialog-body"><h2 id="hd-h">휴일 추가</h2>
+    <div class="field"><label for="h-day">날짜</label><input id="h-day" type="date"></div><div class="field"><label for="h-name">이름</label><input id="h-name" maxlength="100" autocomplete="off"></div>
+    <p class="err" id="hd-err" role="alert" hidden></p>
+    <div class="dialog-acts"><button type="button" class="btn" id="hd-no">취소</button><button type="button" class="btn btn-primary" id="hd-ok">추가</button></div></div></dialog>
 </main>
 <script src="/static/common.js" defer></script>
 <script src="/static/timetable.js" defer></script>

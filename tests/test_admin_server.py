@@ -219,7 +219,7 @@ def test_full_gate_flow(srv, caplog):
     assert r.status == 200 and b"/static/gate.js" in r.body
     assert "default-src 'self'" in r.getheader("Content-Security-Policy")
     assert r.getheader("X-Frame-Options") == "DENY" and r.getheader("Cache-Control") == "no-store"
-    assert c.req("GET", "/static/gate.css").status == 200
+    assert c.req("GET", "/static/tokens.css").status == 200
     assert c.req("GET", "/static/../server.py").status == 404
 
     r = c.req("GET", "/api/gate")
@@ -505,6 +505,10 @@ def test_revoke_others_and_audit(web):
     o = a.req("GET", "/api/overview").json
     assert [s["me"] for s in o["sessions"]] == [True, False]
     assert a.req("POST", "/api/sessions/revoke", {}).json == {"revoked": 1}
+    b_page = Client(web.server_address[1])
+    b_page.cookie = b.cookie
+    assert b_page.req("GET", "/alfred").headers["Location"] == "/?expired"      # 왜 처음부터인지 알려 줌
+    assert Client(web.server_address[1]).req("GET", "/alfred").headers["Location"] == "/"
     assert b.req("GET", "/api/overview").status == 401 and a.req("GET", "/api/overview").status == 200
     ev = a.req("GET", "/api/overview").json["events"]
     assert ev[0]["event"] == "다른 접속 끊기" and Audit(web.x["audit"].path).recent(1)[0]["event"] == ev[0]["event"]

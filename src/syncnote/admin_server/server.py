@@ -30,7 +30,7 @@ log = get_logger("admin_server")
 
 STATIC = Path(__file__).with_name("static")
 _CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
-STATIC_FILES = {"gate.css": _CSS, "gate.js": _JS, "app.css": _CSS, "common.js": _JS, "home.js": _JS,
+STATIC_FILES = {"tokens.css": _CSS, "ui.css": _CSS, "gate.js": _JS, "common.js": _JS, "home.js": _JS,
                 "alfred.js": _JS, "timetable.js": _JS}
 APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html"}
 API_GET = ("/api/overview", "/api/alfred", "/api/timetable")
@@ -224,7 +224,8 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 d = self._device(s)
                 if not d.ok or s.step != "done":
                     return self._send(303, b"", "text/plain; charset=utf-8", session=s, new=new,
-                                      extra={"Location": "/"})
+                                      extra={"Location": "/?expired" if new and COOKIE in
+                                             self.headers.get("Cookie", "") else "/"})
                 return self._send(200, (STATIC / APPS[path]).read_bytes(), "text/html; charset=utf-8",
                                   session=s, new=new)
             return self._send(404, b"not found", "text/plain; charset=utf-8")

@@ -81,6 +81,7 @@ class AlfredRunner:
         self._proc = None
         self._action = ""
         self._stopping = False
+        self._started = 0.0
         self._done: set[int] = set()
         self._failed: int | None = None
         self._verified_sig: str | None = None        # 점검을 통과한 세션 파일의 지문
@@ -114,6 +115,7 @@ class AlfredRunner:
                 done |= {2} | ({3} & self._done)
             return {"running": TITLES.get(self._action, "") if running else "",
                     "running_step": STEP_OF.get(self._action) if running else None,
+                    "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
                     "expect_ready": ctx.expect_ready, "seq": self._seq,
@@ -171,6 +173,7 @@ class AlfredRunner:
                 self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="실행 실패")
                 raise AppError(500, "spawn", "서버 PC에서 작업을 시작하지 못했습니다. 로그를 확인하세요.") from exc
             self._proc, self._action, self._stopping = proc, action, False
+            self._started = time.monotonic()
         self._audit(TITLES[action], device=device, ip=ip, detail="시작")
         threading.Thread(target=self._watch, args=(proc, action, step, sig, ctx, device, ip), daemon=True).start()
 
