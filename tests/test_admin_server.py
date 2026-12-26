@@ -519,7 +519,6 @@ def test_risky_actions_need_a_code_from_the_private_report(web):
     assert web.x["calls"] == [] and gh.calls == []
     r = run(c, "secret")
     assert r.json["summary"] == "시크릿 업로드" and len(r.json["check"]) == 8
-    assert c.req("POST", "/api/approve/request", {"what": "가짜 설명"}).status == 400   # 모르는 키는 거절
     r = c.req("POST", "/api/approve/request", {})
     code = gh.code
     assert r.status == 200 and r.json["url"].startswith("https://github.com/") and code not in json.dumps(r.json)

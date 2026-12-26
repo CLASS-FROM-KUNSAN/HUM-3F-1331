@@ -39,6 +39,16 @@
         <button class="btn btn-primary btn-block" type="submit">접속</button>
       </form>
     </li>
+    <li class="step" id="g-totp" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name">인증 앱</span></h2><span class="step-sum"></span></div>
+      <div class="step-body" id="totp-setup" role="alert" hidden><p id="totp-setup-msg"></p><button class="btn btn-block" type="button" id="totp-recheck">설정했습니다. 다시 확인</button></div>
+      <form class="step-body" id="f-totp" hidden novalidate>
+        <p class="sub">비정상 접속이 감지돼 경계 중입니다. 인증 앱(TOTP)의 6자리 코드를 넣어야 들어갈 수 있습니다.</p>
+        <div class="field"><label for="totp">인증 앱 코드</label><input id="totp" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false" required></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+    </li>
   </ol>
 
   <section class="stack" id="home" hidden>
@@ -47,6 +57,19 @@
       <a class="link-card" href="/timetable"><b>시간표 편집</b><span class="sub">녹화할 수업과 휴일</span><span class="state" id="st-timetable">읽는 중…</span></a>
     </nav>
     <p class="note" data-tone="warn" id="no-key" hidden><span>승인 코드를 보낼 저장소가 없어 로그인, 실제 업로드, 시간표 저장이 막혀 있습니다. 서버 PC의 config.toml에서 <code>[admin_server] repo</code>를 <code>"소유자/저장소"</code> 모양으로 적으세요.</span></p>
+    <p class="note" data-tone="bad" id="alert" role="alert" hidden><span></span></p>
+    <div class="section-head"><h3>통제</h3><span class="sub">인증 앱(TOTP) 전용</span></div>
+    <form class="stack" id="control" novalidate>
+      <p class="sub" id="control-hint"></p>
+      <div class="field"><label for="ctl-code">인증 앱 6자리 코드</label><input id="ctl-code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" spellcheck="false"></div>
+      <div class="btn-row">
+        <button type="button" class="btn btn-primary" data-act="clear_alert">경계 해제</button>
+        <button type="button" class="btn" data-act="rotate">통로 열쇠 교체</button>
+        <button type="button" class="btn btn-warn" data-act="revoke_all">모든 접속 끊기</button>
+        <button type="button" class="btn btn-danger" data-act="lockdown">지금 잠금</button>
+      </div>
+      <p class="err" id="control-err" role="alert" hidden></p>
+    </form>
     <div class="section-head"><h3>접속 중인 기기</h3><button type="button" class="btn btn-danger" id="revoke" hidden>다른 접속 끊기</button></div>
     <ul class="list" id="sessions"></ul>
     <div class="section-head"><h3>최근 활동</h3><button type="button" class="btn btn-quiet" id="more" aria-expanded="false" hidden></button></div>

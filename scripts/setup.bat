@@ -167,6 +167,9 @@ REM install fails, setup continues (overflow just stays off). Elevates via UAC i
 REM Same shared step as every hand-run script (_vault_step.bat): real wizard + UIA.
 call "%~dp0_vault_step.bat"
 
+REM Admin server authenticator app (TOTP) = its highest authority (lockdown/alert control).
+REM If missing: explain and offer to set it up now (sends the key via a private GitHub advisory).
+"%PY%" -m syncnote admin-server --totp-offer
 echo.
 call "%~dp0_say.bat" setup_next
 pause

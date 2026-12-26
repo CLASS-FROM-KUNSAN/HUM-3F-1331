@@ -24,7 +24,7 @@ ABSOLUTE_SEC = 8 * 3600
 APPROVE_SEC = 10 * 60         # 승인한 작업 하나를 다시 보낼 수 있는 시간(그 작업 한 번만, 다른 작업은 다시 승인)
 # 전역 실패 상한 — 웹이 말하는 IP 를 바꿔 가며 대입해도 이 수를 넘지 못함(어느 IP 든 합쳐서, 10분 창)
 GLOBAL_WINDOW = 10 * 60
-GLOBAL_CAP = {"student": 20, "pc": 20, "approve": 10}
+GLOBAL_CAP = {"student": 20, "pc": 20, "approve": 10, "totp": 10}
 
 
 @dataclass
@@ -39,6 +39,8 @@ class Session:
     pc_user: str = ""
     approved_until: float = 0.0     # grant 가 유효한 때까지
     grant: str = ""                 # 승인된 작업의 digest(한 번 쓰면 지움)
+    grant_tier: str = ""            # 그 승인이 어떤 방법이었나: "code"(승인 코드·소유자 토큰) · "totp"
+    totp_ok: bool = False           # 이 접속에서 TOTP 를 통과했나(경계 중 들어오기 조건)
     token_open: bool = False        # 코드를 못 올려 소유자 토큰 확인이 열렸나
     wants: str = ""                 # 승인 때문에 막힌 마지막 작업의 요약(코드 요청에 적음)
     wants_digest: str = ""          # 그 작업의 digest
@@ -117,21 +119,35 @@ class Gatekeeper:
         return s
 
     # -- 승인(위험한 작업 앞의 재확인) ------------------------------------------
-    def approve(self, s: Session, digest: str = "") -> None:
-        """작업 하나(digest)를 승인. 그 작업을 한 번 보내면 끝나고, APPROVE_SEC 이 지나도 끝."""
+    def approve(self, s: Session, digest: str = "", *, tier: str = "code") -> None:
+        """작업 하나(digest)를 승인. 그 작업을 한 번 보내면 끝나고, APPROVE_SEC 이 지나도 끝.
+        tier: "code"(승인 코드·소유자 토큰) · "totp"(인증 앱 — 통제 기능과 경계 중에는 이것만 통함)."""
         s.grant, s.approved_until = digest or s.wants_digest, self.now() + APPROVE_SEC
+        s.grant_tier = tier
 
     def approved(self, s: Session) -> int:
         """승인이 남은 초(없으면 0)."""
         return max(0, int(s.approved_until - self.now())) if s.grant or not s.wants_digest else 0
 
-    def consume(self, s: Session, digest: str) -> bool:
-        """이 작업이 승인된 바로 그 작업이면 승인을 쓰고 True(한 번만)."""
+    def consume(self, s: Session, digest: str, *, need: str = "code") -> bool:
+        """이 작업이 승인된 바로 그 작업이고 승인 방법이 need 이상이면 승인을 쓰고 True(한 번만).
+        need="totp" 면 TOTP 로 받은 승인만 통함."""
         with self._lock:
-            if s.grant and s.grant == digest and self.now() < s.approved_until:
-                s.grant, s.approved_until = "", 0.0
+            if (s.grant and s.grant == digest and self.now() < s.approved_until
+                    and (need != "totp" or s.grant_tier == "totp")):
+                s.grant, s.approved_until, s.grant_tier = "", 0.0, ""
                 return True
             return False
+
+    def require_totp(self) -> int:
+        """경계가 올라가면: TOTP 를 아직 통과하지 않은 '들어온' 접속을 4번째 게이트(totp)로 되돌림."""
+        with self._lock:
+            n = 0
+            for s in self._sessions.values():
+                if s.step == "done" and not s.totp_ok:
+                    s.step, s.grant, s.grant_tier = "totp", "", ""
+                    n += 1
+            return n
 
     def pending(self) -> list[Session]:
         """승인을 기다리는 세션(서버 PC 콘솔의 소유자 토큰 확인이 고를 수 있는 것)."""

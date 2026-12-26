@@ -27,6 +27,7 @@ log = get_logger("admin_server.report")
 
 SUMMARY = "sync-note 관리 서버 승인 코드 (취약점 아님, 게시하지 마세요)"
 ALERT_SUMMARY = "sync-note 관리 서버 경보 (취약점 아님, 게시하지 마세요)"
+TOTP_SUMMARY = "sync-note 관리 서버 인증 앱 등록 (취약점 아님, 게시하지 마세요)"
 PRIVATE = ("draft", "triage")          # 이 상태일 때만 코드를 씀
 DIGITS = 8
 TTL_SEC = 10 * 60
@@ -140,8 +141,13 @@ class ReportCode:
     def alert(self, text: str) -> str:
         """경보를 따로 둔 비공개 권고(ALERT_SUMMARY) 맨 위에 덧붙임. 승인 코드 권고와 섞지 않음.
         실패하면 ReportError. 비밀(코드·토큰·비밀번호)을 넣지 말 것."""
+        stamp = time.strftime("%Y-%m-%d %H:%M:%S")
+        return self.post(ALERT_SUMMARY, f"## {stamp}" + chr(10) * 2 + text.strip(), prepend=True)
+
+    def post(self, summary: str, text: str, *, prepend: bool = False) -> str:
+        """summary 로 찾은 비공개 권고의 설명을 text 로(prepend 면 맨 위에 덧붙임). 없으면 만듦. 권고 주소를 돌려줌."""
         if not self.configured():
-            raise ReportError("config.toml 의 [github] owner 와 repo 가 비어 있습니다.")
+            raise ReportError("config.toml 의 [admin_server] repo 가 비었거나 잘못됐습니다.")
         with self._net:
             t = self._make()
             if t is None:
@@ -150,21 +156,22 @@ class ReportCode:
             found = None
             for state in PRIVATE:
                 for a in t.get_json(f"{self._base}/security-advisories?state={state}&per_page=100") or []:
-                    if a.get("summary") == ALERT_SUMMARY and a.get("state") in PRIVATE:
+                    if a.get("summary") == summary and a.get("state") in PRIVATE:
                         found = a
                         break
                 if found:
                     break
-            stamp = time.strftime("%Y-%m-%d %H:%M:%S")
-            entry = f"## {stamp}\n\n{text.strip()}"
             if found:
-                body = (entry + "\n\n---\n\n" + str(found.get("description") or ""))[:60000]
+                body = text
+                if prepend:
+                    sep = chr(10) * 2 + "---" + chr(10) * 2
+                    body = (text + sep + str(found.get("description") or ""))[:60000]
                 a = t.patch(f"{self._base}/security-advisories/{found['ghsa_id']}", {"description": body}) or {}
             else:
-                a = self._create(t, entry, ALERT_SUMMARY)
+                a = self._create(t, text, summary)
             url = str(a.get("html_url") or "")
             if a.get("state") not in PRIVATE or not url.startswith("https://github.com/"):
-                raise ReportError("경보 권고가 비공개인지 확인하지 못했습니다.")
+                raise ReportError("권고가 비공개인지 확인하지 못했습니다. 저장소의 Security 탭을 확인하세요.")
             return url
 
     def _clear(self) -> None:

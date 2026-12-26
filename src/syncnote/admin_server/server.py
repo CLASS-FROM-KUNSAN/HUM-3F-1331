@@ -27,6 +27,7 @@ from .core import Core, make_conn_check
 from .gate import Gatekeeper
 from .guard import Integrity, Watcher
 from .report import ReportCode, ReportError, forget_old_key
+from .totp import TotpStore
 
 log = get_logger("admin_server")
 
@@ -143,11 +144,17 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         except ReportError as exc:
             log.warning("관리 서버 경보를 GitHub 에 올리지 못했습니다: %s", exc)
 
-    gk.on_global_lock = lambda gate: alert(f"전역 실패 상한에 닿아 `{gate}` 게이트를 잠갔습니다(10분). "
-                                            "여러 IP 에서 대입하고 있을 수 있습니다.")
+    gk.on_global_lock = lambda gate: holder["core"].raise_alert("global_cap", gate)   # 여러 IP 대입 → 경계(TOTP)
+    totp = TotpStore()
+    if not totp.configured():
+        log.warning("인증 앱(TOTP)이 설정돼 있지 않습니다 — 경계 중에는 들어오기·승인·통제가 모두 막힙니다. "
+                    "서버 PC 에서 setup.bat 또는 doctor.bat 으로 설정하세요")
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
-        "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
+        "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d), "totp": totp,
+        "on_alert": lambda r, d: alert(f"경계를 올렸습니다 — 사유 `{r}`.\n\n- 요약: `{d[:300]}`\n"
+                                       "- 이제 들어오기·승인·통제는 인증 앱(TOTP)으로만 됩니다. 확인한 뒤 관리 화면의 "
+                                       "'경계 해제' 또는 서버 PC 에서 `admin-server --control clear-alert`."),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
     if control.active() is not None:
         log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 admin_web_guard.ps1 -Unlock 또는 remote-ops admin.unlock",
@@ -174,6 +181,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
         stop = srv.shutdown
         republish = rotate = lambda: None  # noqa: E731
+    holder["core"] = core
     watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
                       lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert)
     holder["watcher"] = watcher
@@ -201,19 +209,48 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         stop()
 
 
+def add_tool_args(ap) -> None:
+    """admin-server 의 손으로 쓰는 명령(서버 PC 콘솔). cli.py 와 python -m syncnote.admin_server 가 같이 씀."""
+    from .enroll import CONTROL_ACTIONS
+    ap.add_argument("--owner-token", action="store_true",
+                    help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
+    ap.add_argument("--totp-setup", action="store_true", help="인증 앱(TOTP) 등록 — 관리 서버의 최고 권한")
+    ap.add_argument("--totp-offer", action="store_true", help="(setup.bat·doctor.bat) TOTP 가 없으면 설정을 권함")
+    ap.add_argument("--totp-status", action="store_true", help="TOTP 가 설정돼 있는지")
+    ap.add_argument("--control", choices=sorted(CONTROL_ACTIONS), help="통제 기능(TOTP 필수): " +
+                    " · ".join(f"{k}={v}" for k, v in CONTROL_ACTIONS.items()))
+
+
+def run_tool(args, cfg, state: Path) -> int | None:
+    """손으로 쓰는 명령이면 실행하고 종료 코드, 아니면 None(서버를 엶)."""
+    from . import enroll
+    if getattr(args, "owner_token", False):
+        return console.owner_token_cli(state)
+    if getattr(args, "control", None):
+        return enroll.control_cli(args.control, state)
+    if getattr(args, "totp_status", False):
+        return enroll.status()
+    if getattr(args, "totp_setup", False) or getattr(args, "totp_offer", False):
+        owner, repo = admin_repo(cfg)
+        fn = enroll.setup if args.totp_setup else enroll.offer
+        return fn(owner, repo, cfg.machine_label)
+    return None
+
+
 def main(argv: list[str] | None = None) -> int:
     import argparse
 
     from ..config import load
+    from ..paths import Layout
 
     ap = argparse.ArgumentParser(prog="python -m syncnote admin-server",
                                  description="Tailscale 망 안의 상시 관리 서버(3중 게이트)")
     ap.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올림")
     ap.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
-    ap.add_argument("--owner-token", action="store_true",
-                    help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
+    add_tool_args(ap)
     args = ap.parse_args(argv)
-    if args.owner_token:
-        from ..paths import Layout
-        return console.owner_token_cli(Layout(load(lenient=True).data_dir).state)
-    return run(load(lenient=True), publish_only=args.publish_only, dry_run=args.dry_run)
+    cfg = load(lenient=True)
+    rc = run_tool(args, cfg, Layout(cfg.data_dir).state)
+    if rc is not None:
+        return rc
+    return run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
