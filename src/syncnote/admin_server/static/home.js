@@ -36,8 +36,14 @@ function drawControl(c){
   q("#blocked-box").hidden=!c.blocked.length;
   q("#blocked").replaceChildren(...c.blocked.map(b=>act(row(b.name||b.ip,b.ip,""),"해제",`${b.name||b.ip} 차단 해제`,()=>control("기기 차단 해제",`${b.name||b.ip}에서 다시 접속할 수 있게 합니다.`,"해제",{action:"unblock",ip:b.ip,device:b.name}))));
 }
+function drawSeal(s){
+  const e=q("#seal"),bad=s.state==="broken";e.className=bad?"err":"sub";
+  e.textContent=bad?`기록이 바뀌었거나 빠졌습니다: ${s.why}. 서버 PC에서 scripts\\admin_audit.bat을 실행하세요.`:
+    s.state!=="ok"?"기록 봉인을 아직 점검하지 않았습니다.":
+    `봉인된 기록 ${s.count}개, ${stamp(s.checked)}에 점검. ${s.anchored?`GitHub에는 ${stamp(s.anchored)}까지 남겼습니다.`:"GitHub에는 아직 남기지 못했습니다."}`;
+}
 function draw(o){
-  last=o;const a=o.alfred;drawControl(o.alarm);
+  last=o;const a=o.alfred;drawControl(o.alarm);drawSeal(o.seal);
   if(a.running)state("#st-alfred",`${a.running} 실행 중`,"warn");
   else if(!a.session)state("#st-alfred","세션 없음. 1단계부터 시작하세요","bad");
   else if(a.failed)state("#st-alfred",`${a.failed}단계 실패. 로그를 확인하세요`,"bad");

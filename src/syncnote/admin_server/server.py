@@ -23,6 +23,7 @@ from ..logging_setup import get as get_logger
 from . import channel, checks, console, link, web
 from .alarm import Alarm
 from .alarm import path_of as alarm_path
+from .anchor import Anchors, Keeper
 from .audit import Audit
 from .control import Control
 from .core import Core, make_conn_check
@@ -179,10 +180,17 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
         stop = srv.shutdown
         republish = rotate = lambda: None  # noqa: E731
+    def seal_broken(why: str) -> None:
+        core.ring(why)
+        alert(f"{why}\n\n서버 PC 에서 `scripts\\admin_audit.bat` 으로 자세히 보세요. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.4.")
+
+    keeper = Keeper(audit, Anchors(owner, repo), on_break=seal_broken)
     watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
-                      lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert)
+                      lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert,
+                      anchor=keeper.kick)
     holder["watcher"] = watcher
     watcher.start()
+    keeper.start()
     con = console.Console(core.console, state)
     con.start()
     log.info("관리 서버를 열었습니다: %s", url)
@@ -202,6 +210,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 log.warning("태일넷 IP 가 바뀌어(%s → %s) 관리 서버를 다시 엽니다", node.ipv4, now_ip)
                 return 0
     finally:
+        keeper.stop()
         con.close()
         stop()
 

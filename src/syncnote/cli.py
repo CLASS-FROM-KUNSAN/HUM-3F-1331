@@ -1868,6 +1868,19 @@ def cmd_admin_unlock(args) -> int:
         return 1
 
 
+def cmd_admin_audit(args) -> int:
+    """관리 서버 활동 기록의 봉인 사슬 점검(서버 PC). 0 정상 · 1 어긋남 · 2 점검하지 못함."""
+    from .admin_server import audit_check, server
+
+    cfg, layout = _load(args)
+    owner, repo = server.admin_repo(cfg)
+    try:
+        return audit_check.run(layout.state, owner, repo, new_chain=args.new_chain, offline=args.offline)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 기록은 그대로입니다.")
+        return 2
+
+
 def cmd_record_guard(args) -> int:
     """녹화 지킴이: 녹화 중이 아닐 때 몇 분마다 녹화 파일을 확인하고 못 올린 것을 올립니다."""
     from .recorder import guard as G
@@ -3249,6 +3262,12 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기(scripts\\admin_unlock.bat)")
     p.add_argument("--new-app", action="store_true", help="폰을 잃어버렸을 때: 나머지 세 가지를 확인한 뒤 새로 등록")
     p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
+
+    p = sub.add_parser("admin-audit", help="관리 서버 활동 기록의 봉인 사슬 점검(scripts\\admin_audit.bat)")
+    p.add_argument("--offline", action="store_true", help="GitHub 앵커와 맞춰 보지 않음")
+    p.add_argument("--new-chain", action="store_true",
+                   help="어긋난 기록을 살펴본 뒤: 보관 폴더로 옮기고 새 사슬을 시작(인증 앱 코드 필요)")
+    p.set_defaults(func=cmd_admin_audit, lenient_config=True)
 
     p = rec.add_parser("guard", help="녹화 지킴이: 녹화 중이 아닐 때 녹화 파일을 확인하고 못 올린 것을 올림")
     p.add_argument("--once", action="store_true", help="한 번만 확인하고 끝냄")

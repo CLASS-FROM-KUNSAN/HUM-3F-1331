@@ -149,7 +149,7 @@ class AlfredRunner:
             raise AppError(400, "bad_value", "요청 형식이 올바르지 않습니다.")
         self._argv(action, opts, self._context())
 
-    def run(self, action: str, opts: dict, *, device: str = "", ip: str = "") -> None:
+    def run(self, action: str, opts: dict, *, device: str = "", ip: str = "", ref: str = "") -> None:
         if action not in TITLES:
             raise AppError(404, "unknown_action", "없는 작업입니다.")
         ctx = self._context()
@@ -183,9 +183,10 @@ class AlfredRunner:
             self._proc, self._action, self._stopping = proc, action, False
             self._started = time.monotonic()
         self._audit(TITLES[action], device=device, ip=ip, detail="시작")
-        threading.Thread(target=self._watch, args=(proc, action, step, sig, ctx, device, ip), daemon=True).start()
+        threading.Thread(target=self._watch, args=(proc, action, step, sig, ctx, device, ip, ref),
+                         daemon=True).start()
 
-    def _watch(self, proc, action, step, sig, ctx, device, ip) -> None:
+    def _watch(self, proc, action, step, sig, ctx, device, ip, ref) -> None:
         t0 = time.monotonic()
         try:
             for line in proc.stdout:
@@ -208,7 +209,7 @@ class AlfredRunner:
             word = "중지됨" if self._stopping else "완료" if ok else "실패"
             self._say(f"  → {word} (코드 {code}, {time.monotonic() - t0:.1f}초)")
             self._proc, self._action = None, ""
-        self._audit(TITLES[action], device=device, ip=ip, ok=ok, detail=word)
+        self._audit(TITLES[action], device=device, ip=ip, ok=ok, detail=word, ref=ref)
 
     def stop(self) -> None:
         with self._lock:

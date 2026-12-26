@@ -235,9 +235,10 @@ class Unlocker:
             if split and self.guard("-Unlock", self.data_dir) != 0:
                 say("웹 쪽을 다시 켜지 못해 풀지 않았습니다. 위에 나온 이유를 고친 뒤 다시 하세요.")
                 return 1
+            # 요청보다 먼저 봉인: 풀린 기록만 있고 누가 확인했는지가 빠지지 않게
+            self.audit.add("잠금 해제", detail=f"학번 · 비밀번호 · GitHub {who.login} · 인증 앱 확인 · 서버 PC")
             self.control.raise_flag("unlock.request", "admin_unlock", **make_proof(self.secret(), lock, self.now()))
             self.tries.reset()
-            self.audit.add("잠금 해제", detail=f"학번 · 비밀번호 · GitHub {who.login} · 인증 앱 확인 · 서버 PC")
         finally:
             if tok:                                          # 토큰을 확인했으면 결과와 상관없이 폐기
                 got = self.token_revoke(tok)

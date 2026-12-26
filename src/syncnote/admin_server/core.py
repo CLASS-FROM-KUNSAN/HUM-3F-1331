@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import threading
 import unicodedata
 from collections.abc import Callable
@@ -318,6 +319,7 @@ class _Call:
 
     def __init__(self, core: Core, ip: str, cookie: str) -> None:
         self.core, self.gk, self.ip, self.cookie = core, core.gatekeeper, ip, cookie
+        self.ref = ""                                   # 승인을 쓴 요청이면 시도와 결과를 잇는 값
 
     # -- 세션 · 기기 -----------------------------------------------------------
     def _session(self, *, touch: bool = True):
@@ -410,7 +412,7 @@ class _Call:
                            "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
                            "timetable_error": tt_error, "alarm": c.alarm.public(),
-                           "sessions": self.gk.active(s), "events": c.audit.recent()})
+                           "sessions": self.gk.active(s), "events": c.audit.recent(), "seal": c.audit.public()})
 
     # -- 동작 -----------------------------------------------------------------
     def post(self, path: str, data: dict, rule: int) -> Reply:
@@ -439,12 +441,14 @@ class _Call:
                 c.audit.add("작업 중지", **who)
                 return _json(200, c.alfred.state(1 << 60))
             if path == "/api/alfred/run":
-                c.alfred.run(str(data.get("action", "")), data.get("opts", {}), **who)
+                c.alfred.run(str(data.get("action", "")), data.get("opts", {}), **who, ref=self.ref)
                 return _json(202, c.alfred.state(1 << 60))
             saved = c.timetable.write(data)
-            c.audit.add("시간표 저장", detail=f"수업 {len(saved['courses'])}개", **who)
+            c.audit.add("시간표 저장", detail=f"수업 {len(saved['courses'])}개", **who, ref=self.ref)
             return _json(200, saved)
         except apps.AppError as exc:
+            if self.ref:
+                c.audit.add("승인된 작업", ok=False, detail=f"하지 못함 · {exc.message}", **who, ref=self.ref)
             return _app_error(exc)
 
     def _describe(self, path: str, data: dict, rule: int) -> str | None:
@@ -465,7 +469,9 @@ class _Call:
         if summary is None:
             return None
         digest = digest_of(path, data, sid=s.sid, device=d.name)
-        if self.gk.consume(s, digest):
+        if self.gk.consume(s, digest):                  # 하기 전에 시도를 봉인. 결과(같은 ref)가 없으면 점검에서 드러남
+            self.ref = secrets.token_hex(8)
+            self.core.audit.add("승인된 작업", device=d.name, ip=self.ip, detail=f"시도 · {summary}", ref=self.ref)
             return None
         s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
         return _json(403, {"error": "approve", "summary": summary, "check": digest[:8],

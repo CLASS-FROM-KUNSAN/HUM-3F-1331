@@ -145,6 +145,13 @@ low 거부는 잠그지 않고 활동 기록·하루 요약으로만.
 2. 학번 비밀번호·Windows 계정 비밀번호 바꾸기, 승인 코드 권고 확인, 의심되면 서버 GitHub 토큰도 새로
 3. 서버 PC 에서 `admin_web_guard.ps1 -Reinstall` → `scripts\admin_unlock.bat`
 
+### 4.4 활동 기록이 어긋났을 때
+
+1. 관리 화면의 '최근 활동' 을 믿지 말고 서버 PC 에서 `scripts\admin_audit.bat` — 어느 줄부터 어긋났는지 봄
+2. GitHub 의 `admin-audit/…` 브랜치 커밋과 저장소 활동(Activity)에서 마지막으로 맞던 번호와 시각을 확인. 그 번호까지는 믿을 수 있음
+3. 디스크 고장·직접 고친 것이 아니면 침해로 보고 4.3 을 따름
+4. 다 살펴본 뒤 `scripts\admin_audit.bat --new-chain`. 예전 기록은 `audit-kept-…` 폴더에 남음
+
 ---
 
 ## 5. 그래도 남는 것

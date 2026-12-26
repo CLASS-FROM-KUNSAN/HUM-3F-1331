@@ -94,17 +94,18 @@ class Watcher:
     def __init__(self, *, control: Control, gatekeeper, audit, integrity: Integrity,
                  lockdown: Callable[[str, str], None],
                  rotate: Callable[[], None] = lambda: None, republish: Callable[[], None] = lambda: None,
-                 alert: Callable[[str], None] = lambda _t: None, stop_web: Callable[[], bool] = stop_web_task,
+                 alert: Callable[[str], None] = lambda _t: None, anchor: Callable[[], None] = lambda: None, stop_web: Callable[[], bool] = stop_web_task,
                  now: Callable[[], float] = time.time,
                  secret: Callable[[], str] = alarm.stored_secret) -> None:
         self.c, self.gk, self.audit, self.integrity = control, gatekeeper, audit, integrity
         self.lockdown, self.rotate, self.republish, self.alert, self.stop_web = lockdown, rotate, republish, alert, stop_web
-        self.now, self.secret = now, secret
+        self.now, self.secret, self.anchor = now, secret, anchor
         self._seen_lock = control.active() is not None
         self._checked = 0.0
 
     def on_lockdown(self, reason: str, detail: str) -> None:
         """잠기면 할 일(core.lockdown · 원격 잠금 모두)."""
+        self.anchor()
         self.rotate()
         stopped = self.stop_web()
         self.alert(f"관리 서버를 잠갔습니다.\n\n- 사유: `{reason}`\n- 웹 작업 정지: {'됨' if stopped else '못 함'}\n"
@@ -140,6 +141,7 @@ class Watcher:
                 self.rotate()
                 self.republish()
                 self.audit.add("잠금 해제", detail="네 가지 증명 · 웹 무결성 확인")
+                self.anchor()
                 log.warning("관리 서버 잠금을 풀었습니다")
             else:
                 self.alert("잠금 해제를 거절했습니다: 설치된 웹 파일이 레포의 것과 다릅니다. -Reinstall 뒤 다시 요청하세요.")

@@ -23,6 +23,7 @@
 - 녹화 파일 릴리스 업로드 — `release.py`
 - 실패·오류 이슈 올리기 — `incidents.py`
 - 저장소 설명란의 관리 서버 링크 갱신 — `admin_server/link.py`
+- 활동 기록 앵커: 전용 브랜치 `admin-audit/…` 에 커밋(fine-grained 면 Contents 쓰기) — `admin_server/anchor.py`
 - 승인 코드: 비공개 취약점 보고 켜기, 보안 권고 초안 만들기·고치기, 취약점 보고 올리기 — `admin_server/report.py`
 - `gh` 명령(gh auth login 의 토큰): Alfred 세션 시크릿 올리기(`gh secret set`), 클라우드 녹화 워크플로 실행(`gh workflow run`)
 
