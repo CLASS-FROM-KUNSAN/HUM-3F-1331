@@ -109,10 +109,6 @@ def run(g: Alarm, control: Control, rec: recovery.Recovery, tries: Tries, *, off
         if offer and not yes(ask, "지금 등록할까요? (보안 질문 5개도 같이 정합니다)"):
             say("나중에 하려면 scripts\\doctor.bat 을 다시 실행하세요.")
             return 1 if g.on else 0
-        if rec.state() == "ok":                      # 질문은 있는데 비밀값만 없음: 스크립트를 거치지 않고 지운 것
-            say("인증 앱 비밀값이 정해진 방법을 거치지 않고 지워졌습니다. 새로 등록하려면 보안 질문에 답하세요.")
-            if not recovery.challenge(rec, hidden=hidden, say=say):
-                return 1
         if not register(g, rec, ask=ask, hidden=hidden, say=say, save=save, known=known):
             return 1
         if g.on and yes(ask, f"경보 중입니다({g.public()['why']}). 지금 해제할까요?"):

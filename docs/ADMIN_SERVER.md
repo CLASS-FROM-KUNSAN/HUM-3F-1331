@@ -108,8 +108,20 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
 - 지우면 접속을 모두 끊고 GitHub 비공개 알림을 보냄. 경보는 그대로.
 - **약한 곳**: 보안 질문은 가까운 사람이 알 수 있어 인증 앱보다 약하고, 인증 앱의 실제 세기는 이 질문만큼으로 내려감.
   그래서 웹에는 이 길이 없고 서버 PC 에서만 됨.
-- 폰도 잃고 답도 잊었으면 스크립트로는 못 지움. 이 Windows 계정의 '자격 증명 관리자'에서 `sync-note` 의 `admin_totp_secret` 과
-  `admin_recovery_pepper` 를 지우고 `state/admin_server/recovery.json` 을 지운 뒤 다시 등록.
+- 폰도 잃고 답도 잊었으면: Windows '자격 증명 관리자' 에서 `sync-note` 의 `admin_totp_secret` 을 지우고 `doctor.bat` 실행. 나머지는 아래처럼 치워짐.
+
+### 자격 증명 관리자에서 지워졌을 때(자동 정리, `leftover.py`)
+
+| 지워진 것 | 자동으로 치우는 것 | 그다음 |
+|---|---|---|
+| `admin_totp_secret`(또는 둘 다) | `recovery.json`, `admin_recovery_pepper`, 보안 질문 틀린 횟수, 마지막 코드 번호, 풀기 증명 | 경보 + 모든 접속 끊기 + 알림. 새로 등록해야 들어갈 수 있음 |
+| `admin_recovery_pepper` 만 | `recovery.json`, 보안 질문 틀린 횟수 | 인증 앱은 그대로. 알림. `doctor.bat` 이 질문을 다시 물음 |
+
+- 떠 있는 서버는 1분마다 보고 두 번 이어서 없으면, `doctor.bat`·`setup.bat`·`admin_unlock.bat`·`admin_totp_reset.bat` 은 시작할 때 바로.
+- 자격 증명 관리자를 **읽지 못한 것**과 등록한 것과 **다른 Windows 계정**으로 실행한 것은 지워진 것으로 보지 않음.
+- 치우지 않는 것: 활동 기록, 침해 잠금, `admin_unlock.bat` 에서 틀린 횟수, eClass 비밀번호·GitHub 토큰.
+- **대가**: 이 Windows 계정으로 로그인한 사람은 값을 지워 보안 질문을 건너뛰고 새 인증 앱을 등록할 수 있음. 막지 못하고 기록·경보·알림으로 드러냄.
+  자리를 비울 때는 Windows 를 잠글 것(Win+L).
 
 ### 평소의 `scripts\admin_unlock.bat`: 막힌 것 되돌리기
 

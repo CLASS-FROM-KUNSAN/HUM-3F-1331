@@ -97,6 +97,17 @@ def get(slot_name: str, required: bool = True) -> str | None:
     return None
 
 
+def probe(slot_name: str) -> bool | None:
+    """있음 True · 확실히 없음 False · 알 수 없음 None. get 은 읽기 실패도 '없음' 으로 돌려주므로 지울 때는 이것을 봄."""
+    slot = SLOTS[slot_name]
+    if os.environ.get(slot.env):
+        return True
+    try:
+        return bool(_keyring().get_password(SERVICE, slot.key))
+    except Exception:  # noqa: BLE001 — 키링이 없거나 잠겼거나 오류
+        return None
+
+
 def put(slot_name: str, value: str) -> None:
     """프로그램이 만든 비밀값을 OS 저장소에 넣습니다."""
     _keyring().set_password(SERVICE, SLOTS[slot_name].key, value)

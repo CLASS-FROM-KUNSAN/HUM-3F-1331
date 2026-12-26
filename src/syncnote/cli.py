@@ -1837,6 +1837,42 @@ def cmd_admin_server(args) -> int:
     return server.run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
 
 
+def _admin_notifier(cfg):
+    from .admin_server import notify, report, server
+
+    owner, repo = server.admin_repo(cfg)
+    n = notify.Notifier(report.ReportCode(owner, repo), owner, repo)
+
+    def tell(kind: str, text: str) -> None:
+        got = n(kind, text)
+        print("GitHub 비공개 알림을 남겼습니다." if got["advisory"] else "GitHub 비공개 알림을 남기지 못했습니다(로그 확인).")
+    return tell
+
+
+def _admin_sweep(cfg, layout) -> None:
+    """자격 증명 관리자에서 인증 앱·보안 질문 값이 지워졌으면 남은 짝을 치우고 알림(사람이 실행한 창에서만)."""
+    import time
+
+    from .admin_server import alarm, audit, control, leftover, local, recovery
+
+    if not local.person_here():
+        return
+    a, tell = alarm.Alarm(alarm.path_of(layout.state)), _admin_notifier(cfg)
+
+    def ring(why: str) -> None:
+        a.ring(why)
+        tell("alarm", f"서버 PC: {why}. 남은 보안 질문을 치우고 경보를 켰습니다. 직접 한 일이 아니면 그 PC 를 확인하세요.")
+    try:
+        said = leftover.Sweeper(layout.state, a, recovery.Recovery(layout.state, now=time.time),
+                                control.Control(layout.state), audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+                                ring=ring, tell=lambda t: tell("security", t)).run()
+    except Exception as exc:  # noqa: BLE001 — 정리 실패로 원래 하려던 일을 막지 않음
+        print(f"지워진 자격 증명을 정리하지 못했습니다: {exc}")
+        return
+    if said:
+        print(said)
+
+
 def cmd_admin_totp(args) -> int:
     """관리 서버 인증 앱 등록 · 보안 질문 · 경보 해제(서버 PC 에서만)."""
     import time
@@ -1846,11 +1882,14 @@ def cmd_admin_totp(args) -> int:
     cfg, layout = _load(args)
     if args.offer and not bool((cfg.get("admin_server", {}) or {}).get("enabled", True)):
         return 0
+    _admin_sweep(cfg, layout)
     try:
-        return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
-                          recovery.Recovery(layout.state, now=time.time),
-                          local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
-                          offer=args.offer, reset=args.reset, known=(str(cfg.get("eclass.username", "") or ""),))
+        rc = enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
+                        recovery.Recovery(layout.state, now=time.time),
+                        local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                        offer=args.offer, reset=args.reset, known=(str(cfg.get("eclass.username", "") or ""),))
+        _admin_sweep(cfg, layout)                      # 방금 등록했으면 등록한 계정을 적어 둠
+        return rc
     except (KeyboardInterrupt, EOFError):              # 입력이 없는 창(Windows 의 NUL 은 터미널처럼 보임)
         print("\n그만두었습니다. 등록하려면 서버 PC 에서 scripts\\doctor.bat 을 실행하세요.")
         return 0 if args.offer else 1
@@ -1860,23 +1899,16 @@ def cmd_admin_totp_reset(args) -> int:
     """인증 앱을 잃어버렸을 때 등록 지우기(서버 PC 에서만): 보안 질문에 모두 맞아야 함."""
     import time
 
-    from .admin_server import alarm, audit, control, recovery, report, server, totp_reset
+    from .admin_server import alarm, audit, control, recovery, totp_reset
 
     cfg, layout = _load(args)
-    owner, repo = server.admin_repo(cfg)
-
-    def alert(text: str) -> None:
-        try:
-            report.ReportCode(owner, repo).alert(text)
-            print("GitHub 비공개 알림을 남겼습니다.")
-        except Exception as exc:  # noqa: BLE001 — 알림이 안 돼도 지우는 일은 끝냄
-            print(f"GitHub 에 알리지 못했습니다: {exc}")
-
+    tell = _admin_notifier(cfg)
+    _admin_sweep(cfg, layout)
     try:
         return totp_reset.Resetter(
             alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
             recovery.Recovery(layout.state, now=time.time), audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
-            alert=alert, known=(str(cfg.get("eclass.username", "") or ""),)).run()
+            alert=lambda t: tell("security", t), known=(str(cfg.get("eclass.username", "") or ""),)).run()
     except (KeyboardInterrupt, EOFError):
         print("\n그만두었습니다.")
         return 1
@@ -1892,6 +1924,7 @@ def cmd_admin_unlock(args) -> int:
         return 1
     cfg, layout = _load(args)
     owner, repo = server.admin_repo(cfg)
+    _admin_sweep(cfg, layout)
     try:
         return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
     except (KeyboardInterrupt, EOFError):

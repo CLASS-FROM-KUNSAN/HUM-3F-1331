@@ -15,6 +15,8 @@ from syncnote.admin_server import (
     control,
     core,
     enroll,
+    guard,
+    leftover,
     limits,
     local,
     recovery,
@@ -171,13 +173,6 @@ def test_reset_flag_no_longer_replaces_the_app_on_a_yes(tmp_path):
     assert pc.key != KEY
 
 
-def test_erasing_only_the_key_does_not_skip_the_questions(tmp_path):
-    pc = PC(tmp_path, key="")
-    pc.answers = dict.fromkeys(pc.answers, "모르는 답")
-    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, ask=pc.ask, hidden=pc.hidden, say=pc.says.append,
-                      save=lambda s: pytest.fail("저장하면 안 됨"), interactive=True) == 1
-
-
 @pytest.mark.parametrize("name", ["admin_totp", "admin_recovery"])
 def test_the_secrets_command_cannot_touch_them(name, monkeypatch):
     monkeypatch.setattr(store, "_keyring", lambda: pytest.fail("키링에 닿으면 안 됨"))
@@ -242,7 +237,7 @@ def test_a_failed_erase_keeps_the_questions(tmp_path):
 
 def test_the_web_side_knows_nothing_about_the_questions():
     d = ROOT / "src" / "syncnote" / "admin_server"
-    for f in ("web.py", "channel.py", "core.py", "report.py", "server.py"):
+    for f in ("web.py", "channel.py", "core.py", "report.py"):
         assert "recovery" not in (d / f).read_text(encoding="utf-8")
 
 
@@ -267,7 +262,8 @@ class Server(PC):
         def ask(q):
             return pick if "번호(" in q else SID if "학번" in q else self.code() if code is None else code
         return unlock.Unlocker(self.dir, "o", "r", self.dir, ask=ask, hidden=lambda q: pw, say=self.says.append,
-                               secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t).run()
+                               secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t,
+                               notify=lambda k, t: self.alerts.append(k)).run()
 
 
 @pytest.fixture
@@ -363,3 +359,113 @@ def test_new_app_flag_is_only_for_a_locked_server(tmp_path):
 def test_bat_takes_no_secret():
     t = (ROOT / "scripts" / "admin_totp_reset.bat").read_bytes().decode("ascii")
     assert '"%PY%" -m syncnote admin-totp-reset\r\n' in t and "exit /b %SN_TOTP_RC%" in t
+
+
+# -- 자격 증명 관리자에서 직접 지워졌을 때 -------------------------------------------------
+def _sweeper(pc, *, times=1, user="me", down=False):
+    def probe(slot):
+        return None if down else bool({"admin_totp": pc.key, "admin_recovery": pc.pepper}[slot])
+    pc.rang = getattr(pc, "rang", [])
+    return leftover.Sweeper(pc.dir, pc.alarm, pc.rec, pc.c, pc.audit, times=times, probe=probe, user=lambda: user,
+                            ring=lambda w: (pc.rang.append(w), pc.alarm.ring(w)), tell=pc.alerts.append)
+
+
+@pytest.mark.parametrize("both", [True, False])
+def test_an_erased_app_takes_its_leftovers_with_it(tmp_path, both):
+    pc = PC(tmp_path)
+    assert _sweeper(pc).run() == "" and leftover.mark_path(tmp_path).exists()       # 멀쩡하면 계정만 적음
+    assert pc.alarm.verify(pc.code())
+    pc.rec.tries.miss()
+    pc.c.raise_flag("unlock.request", "x")
+    pc.key = ""
+    if both:
+        pc.pepper = ""
+    assert "치웠습니다" in _sweeper(pc).run()
+    assert pc.pepper == "" and pc.rec.state() == "none" and not pc.c.has("unlock.request")
+    left = {p.name for p in (tmp_path / "admin_server").iterdir()}
+    assert not left & {"recovery.json", "recovery_tries.json", "registered.json"} and "audit.jsonl" in left
+    assert pc.alarm.on and pc.rang == [leftover.APP_GONE] and pc.c.has("revoke_sessions")
+    assert pc.audit.chain.verify().ok and pc.audit.recent(1)[0]["event"] == "자격 증명 지워짐"
+    assert _sweeper(pc).run() == "" and len(pc.rang) == 1                          # 한 번만
+
+
+def test_only_the_question_value_erased_keeps_the_app(tmp_path):
+    pc = PC(tmp_path)
+    _sweeper(pc).run()
+    pc.pepper = ""
+    assert _sweeper(pc).run() and pc.key == KEY and pc.rec.state() == "none"
+    assert not pc.alarm.on and len(pc.alerts) == 1 and leftover.mark_path(tmp_path).exists()
+
+
+def test_unreadable_store_or_another_account_is_not_erased(tmp_path):
+    pc = PC(tmp_path)
+    _sweeper(pc).run()
+    pc.key = ""
+    assert _sweeper(pc, down=True).run() == "" and _sweeper(pc, user="other").run() == ""
+    assert pc.rec.path.exists() and pc.pepper and not pc.alarm.on
+
+
+def test_a_store_error_is_unknown_not_missing(monkeypatch):
+    class Ring:
+        def get_password(self, s, k):
+            raise OSError("잠김")
+    monkeypatch.delenv("SYNCNOTE_ADMIN_TOTP", raising=False)
+    monkeypatch.setattr(store, "_keyring", Ring)
+    assert store.probe("admin_totp") is None and not store.get("admin_totp", required=False)
+    Ring.get_password = lambda self, s, k: None
+    assert store.probe("admin_totp") is False
+    monkeypatch.setenv("SYNCNOTE_ADMIN_TOTP", "x")
+    assert store.probe("admin_totp") is True
+
+
+def test_the_server_waits_for_two_looks_and_leaves_a_registration_in_progress(tmp_path):
+    pc = PC(tmp_path)
+    s = _sweeper(pc, times=2)
+    s.run()
+    pc.key = ""
+    assert s.run() == ""
+    pc.key = KEY                                                                    # 잠깐 안 보였을 뿐
+    assert s.run() == "" and pc.rec.path.exists()
+    pc.key = ""
+    assert s.run() == "" and s.run() != "" and pc.rang
+
+    new = PC(tmp_path / "b", key="")                                               # 질문은 저장했고 앱은 아직
+    s = _sweeper(new, times=2)
+    assert not any(s.run() for _ in range(4)) and new.rec.state() == "ok"
+    assert _sweeper(new).run() and not new.alarm.on                                 # 창에서 다시 시작하면 치우되 경보는 아님
+
+
+def test_a_lock_and_its_evidence_survive(tmp_path):
+    pc = PC(tmp_path)
+    _sweeper(pc).run()
+    pc.c.engage("web_tampered")
+    pc.key = pc.pepper = ""
+    assert _sweeper(pc).run() and pc.c.active()["reason"] == "web_tampered"
+
+
+def test_the_reset_script_does_not_look_like_a_secret_deletion(tmp_path):
+    pc = PC(tmp_path)
+    running = _sweeper(pc, times=2)
+    running.run()
+
+    def wipe():
+        running.run()                                                               # 지우는 도중에 본체가 봄
+        pc.key = ""
+        running.run()
+        return True
+    assert pc.reset(wipe=wipe) == 0
+    assert not any(running.run() for _ in range(3)) and pc.rang == [] and not pc.alarm.on
+
+
+def test_the_watcher_keeps_running_when_a_side_job_fails(tmp_path):
+    pc, ran = PC(tmp_path), []
+    f = tmp_path / "web.py"
+    f.write_text("v1", encoding="utf-8")
+    w = guard.Watcher(control=pc.c, gatekeeper=Gatekeeper(), audit=pc.audit, now=lambda: pc.t, lockdown=lambda r, d: None,
+                      integrity=guard.Integrity(tmp_path, installed=f, repo=f), secret=lambda: KEY)
+    w.every(60, lambda: (ran.append(pc.t), 1 / 0))
+    w.tick()
+    w.tick()
+    pc.t += 60
+    w.tick()
+    assert len(ran) == 2

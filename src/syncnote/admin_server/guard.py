@@ -102,6 +102,7 @@ class Watcher:
         self.now, self.secret, self.anchor = now, secret, anchor
         self._seen_lock = control.active() is not None
         self._checked = 0.0
+        self._jobs: list[list] = []                      # [간격, 마지막, 할 일]
 
     def on_lockdown(self, reason: str, detail: str) -> None:
         """잠기면 할 일(core.lockdown · 원격 잠금 모두)."""
@@ -111,7 +112,17 @@ class Watcher:
         self.alert(f"관리 서버를 잠갔습니다.\n\n- 사유: `{reason}`\n- 웹 작업 정지: {'됨' if stopped else '못 함'}\n"
                    f"- 요청 요약: `{detail[:300]}`\n\n서버 PC 에서 scripts\\admin_unlock.bat 으로만 풀 수 있습니다. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.3 을 보세요.")
 
+    def every(self, sec: float, job: Callable[[], object]) -> None:
+        self._jobs.append([sec, 0.0, job])
+
     def tick(self) -> None:
+        for j in self._jobs:
+            if self.now() - j[1] >= j[0]:
+                j[1] = self.now()
+                try:
+                    j[2]()
+                except Exception:  # noqa: BLE001 — 곁일이 잠금 감시를 막지 않게
+                    log.exception("관리 서버 주기 점검 실패")
         c = self.c
         locked = c.active()
         if locked is not None and not self._seen_lock and locked.get("by") != "core":

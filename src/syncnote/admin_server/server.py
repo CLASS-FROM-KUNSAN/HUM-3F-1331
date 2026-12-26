@@ -29,7 +29,9 @@ from .control import Control
 from .core import Core, make_conn_check
 from .gate import Gatekeeper
 from .guard import Integrity, Watcher
+from .leftover import CHECK_SEC, Sweeper
 from .notify import Notifier
+from .recovery import Recovery
 from .report import ReportCode, forget_old_key
 
 log = get_logger("admin_server")
@@ -180,14 +182,19 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
         stop = srv.shutdown
         republish = rotate = lambda: None  # noqa: E731
+
     def seal_broken(why: str) -> None:
+        quiet = control.active() is not None or core.alarm.on       # 이미 울리는 중이면 core.ring 이 알리지 않음
         core.ring(why)
-        alert(f"{why}\n\n서버 PC 에서 `scripts\\admin_audit.bat` 으로 자세히 보세요. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.4.")
+        if quiet:
+            alert(f"{why}\n\n서버 PC 에서 `scripts\\admin_audit.bat` 으로 자세히 보세요. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.4.")
 
     keeper = Keeper(audit, Anchors(owner, repo), on_break=seal_broken)
     watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
                       lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert,
                       anchor=keeper.kick)
+    sweeper = Sweeper(state, core.alarm, Recovery(state, now=time.time), control, audit, ring=core.ring, tell=alert, times=2)
+    watcher.every(CHECK_SEC, sweeper.run)
     holder["watcher"] = watcher
     watcher.start()
     keeper.start()

@@ -10,7 +10,7 @@ import secrets as _rand
 from collections.abc import Callable
 from dataclasses import dataclass
 
-from . import enroll, recovery
+from . import enroll, leftover, recovery
 from .alarm import SETUP_HINT, Alarm
 from .audit import Audit
 from .control import Control
@@ -74,7 +74,9 @@ class Resetter:
             return 1
         ref = _rand.token_hex(8)
         self.audit.add("인증 앱 초기화", detail="시도 · 보안 질문 확인 · 서버 PC", ref=ref)   # 지우기 전에 봉인
+        leftover.unmark(self.rec.path.parent.parent)                 # 떠 있는 본체가 '몰래 지워짐' 으로 보지 않게
         gone = self.wipe()
+        leftover.unmark(self.rec.path.parent.parent)                 # 그사이 본체가 다시 적었을 수 있음
         self.audit.add("인증 앱 초기화", ok=gone, detail="지움" if gone else "지우지 못함", ref=ref)
         if not gone:
             say("지우지 못했습니다. 환경변수 SYNCNOTE_ADMIN_TOTP 가 있으면 없앤 뒤 다시 하세요. 보안 질문은 그대로입니다.")
