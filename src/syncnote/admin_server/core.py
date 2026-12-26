@@ -82,7 +82,7 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code"}),
 }
 # 평소에도 생길 수 있는 어긋남(폰이 요청 중에 끊김, 연결표를 못 읽음). 잠그지 않고 그 요청만 거절하고, 잦으면 경보
-SOFT = frozenset({"ip_not_connected", "peer_unknown"})
+SOFT = frozenset({"ip_not_connected", "peer_unknown", "self_ip"})
 _REQUIRED = ("method", "target", "ip", "cookie", "body")
 
 
@@ -630,6 +630,8 @@ def make_conn_check(host: str, port: int, expected_exe: str, *,
     def check(req: dict, peer_pid: int | None) -> str | None:
         if req.get("local") != want_local:
             return "local_mismatch"
+        if req.get("ip") == host:                      # 웹이 자기 서버에 붙어 '서버 PC' 인 척하는 길을 막음(거절만)
+            return "self_ip"
         if peer_pid is None:
             return "peer_unknown"
         pid = owner(host, port, req["ip"], req["port"])

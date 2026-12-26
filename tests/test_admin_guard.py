@@ -457,3 +457,10 @@ def test_guard_script_shape():
     assert '@("Allow", "Block")' in t                                                 # -Lockdown 이 바꾼 규칙은 변조가 아님
     assert "100.64.0.0/10" in t and "SeChangeNotifyPrivilege" in t and "S-1-5-19" in t
     assert "-Verb RunAs" in t and "$Owner" in t                                     # UAC 전에 주인을 기억
+
+
+def test_web_cannot_pose_as_the_server_pc_itself():
+    """웹이 자기 수신 주소로 접속하면 연결표에는 있지만 '서버 PC 자신' — 거절(잠그지는 않음)."""
+    chk = core.make_conn_check("100.64.0.1", 8765, "", owner=lambda *a: 42, path_of=lambda pid: "")
+    assert chk(req(ip="100.64.0.1", port=5, local="100.64.0.1:8765"), 42) == "self_ip"
+    assert "self_ip" in core.SOFT

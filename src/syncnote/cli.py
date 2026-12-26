@@ -1844,8 +1844,12 @@ def cmd_admin_totp(args) -> int:
     cfg, layout = _load(args)
     if args.offer and not bool((cfg.get("admin_server", {}) or {}).get("enabled", True)):
         return 0
-    return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state), offer=args.offer,
-                      reset=args.reset)
+    try:
+        return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state), offer=args.offer,
+                          reset=args.reset)
+    except (KeyboardInterrupt, EOFError):              # 입력이 없는 창(Windows 의 NUL 은 터미널처럼 보임)
+        print("\n그만두었습니다. 등록하려면 서버 PC 에서 scripts\\doctor.bat 을 실행하세요.")
+        return 0 if args.offer else 1
 
 
 def cmd_admin_unlock(args) -> int:
