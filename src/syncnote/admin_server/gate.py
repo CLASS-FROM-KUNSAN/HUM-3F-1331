@@ -21,6 +21,7 @@ MAX_FAILS = 5
 LOCK_SEC = 300
 LOCK_MAX_SEC = 3600
 ABSOLUTE_SEC = 8 * 3600
+APPROVE_SEC = 5 * 60          # 승인 키를 넣은 뒤 위험한 작업이 열려 있는 시간
 
 
 @dataclass
@@ -33,6 +34,7 @@ class Session:
     device_name: str = ""
     student: str = ""
     pc_user: str = ""
+    approved_until: float = 0.0
 
     def public(self, *, server: str, device: dict) -> dict:
         """화면에 주는 상태(gate.js 계약). 비밀번호·쿠키 값은 넣지 않음."""
@@ -57,8 +59,10 @@ class Gatekeeper:
     _lock: threading.Lock = field(default_factory=threading.Lock)
 
     # -- 세션 ---------------------------------------------------------------
-    def session(self, sid: str | None, ip: str) -> Session:
-        """쿠키(sid)와 접속 IP 로 세션을 찾거나 새로 만듦. 만료·IP 불일치면 새 세션."""
+    def session(self, sid: str | None, ip: str, *, touch: bool = True) -> Session:
+        """쿠키(sid)와 접속 IP 로 세션을 찾거나 새로 만듦. 만료·IP 불일치면 새 세션.
+
+        touch=False: 화면이 스스로 하는 새로고침 — 유휴 시간을 되돌리지 않음(켜 둔 탭이 세션을 살려 두지 않게)."""
         t = self.now()
         with self._lock:
             s = self._sessions.get(sid or "")
@@ -68,7 +72,8 @@ class Gatekeeper:
             if s is None:
                 s = Session(sid=secrets.token_urlsafe(32), ip=ip, created=t, seen=t)
                 self._sessions[s.sid] = s
-            s.seen = t
+            if touch:
+                s.seen = t
             # 오래된 세션 청소(메모리만 씀)
             for k in [k for k, v in self._sessions.items() if t - v.seen > self.idle_sec]:
                 self._sessions.pop(k, None)
@@ -84,13 +89,47 @@ class Gatekeeper:
         with self._lock:
             if not ok:
                 s.step, s.device_name, s.student, s.pc_user = "device", "", "", ""
+                s.approved_until = 0.0
                 return
             if s.device_name and s.device_name != name:
-                s.student, s.pc_user = "", ""
+                s.student, s.pc_user, s.approved_until = "", "", 0.0
                 s.step = "device"
             s.device_name = name
             if s.step == "device":
                 s.step = "student"
+
+    def rotate(self, s: Session) -> Session:
+        """게이트를 다 통과하면 쿠키 값을 새로(세션 고정 공격 방지)."""
+        with self._lock:
+            self._sessions.pop(s.sid, None)
+            s.sid = secrets.token_urlsafe(32)
+            self._sessions[s.sid] = s
+        return s
+
+    # -- 승인(위험한 작업 앞의 재확인) ------------------------------------------
+    def approve(self, s: Session) -> None:
+        s.approved_until = self.now() + APPROVE_SEC
+
+    def approved(self, s: Session) -> int:
+        """승인이 남은 초(없으면 0)."""
+        return max(0, int(s.approved_until - self.now()))
+
+    # -- 접속 중인 기기 ---------------------------------------------------------
+    def active(self, me: Session) -> list[dict]:
+        t = self.now()
+        with self._lock:
+            items = [s for s in self._sessions.values()
+                     if s.step == "done" and t - s.seen <= self.idle_sec and t - s.created <= ABSOLUTE_SEC]
+            return [{"device": s.device_name, "ip": s.ip, "user": s.pc_user, "since": int(s.created),
+                     "me": s is me} for s in sorted(items, key=lambda s: (s is not me, -s.created))]
+
+    def revoke_others(self, me: Session) -> int:
+        with self._lock:
+            gone = [k for k, s in self._sessions.items() if s is not me and s.step != "device"]
+            n = sum(self._sessions[k].step == "done" for k in gone)
+            for k in gone:
+                self._sessions.pop(k, None)
+            return n
 
     # -- 실패 제한 -----------------------------------------------------------
     def locked(self, ip: str, gate: str) -> int:

@@ -18,20 +18,26 @@ from collections.abc import Callable
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 from ..logging_setup import get as get_logger
-from . import checks, link
+from . import apps, checks, link
+from .approval import ApprovalKey
+from .audit import Audit
 from .gate import Gatekeeper
 
 log = get_logger("admin_server")
 
 STATIC = Path(__file__).with_name("static")
-STATIC_FILES = {"gate.css": "text/css; charset=utf-8", "gate.js": "text/javascript; charset=utf-8"}
-APPS = {"/alfred": ("Alfred 관리", "scripts\\alfred_admin.bat"),
-        "/timetable": ("시간표 편집", "scripts\\timetable_edit.bat")}
+_CSS, _JS = "text/css; charset=utf-8", "text/javascript; charset=utf-8"
+STATIC_FILES = {"gate.css": _CSS, "gate.js": _JS, "app.css": _CSS, "common.js": _JS, "home.js": _JS,
+                "alfred.js": _JS, "timetable.js": _JS}
+APPS = {"/alfred": "alfred.html", "/timetable": "timetable.html"}
+API_GET = ("/api/overview", "/api/alfred", "/api/timetable")
+API_POST = ("/api/approve", "/api/alfred/run", "/api/alfred/stop", "/api/timetable", "/api/sessions/revoke")
 COOKIE = "sn_admin"
 MAX_BODY = 4096
+MAX_BODY_TIMETABLE = 128 * 1024
 CSP = ("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
        "object-src 'none'")
 
@@ -40,9 +46,15 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 device_check: Callable[[str, bool], checks.DeviceResult],
                 student_check: Callable[[str, str], bool] = checks.check_student,
                 pc_check: Callable[[str, str], tuple[bool, str]] = checks.check_pc,
+                alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
+                approval: ApprovalKey | None = None, audit: Audit | None = None,
                 ssl_ctx: ssl.SSLContext | None = None) -> ThreadingHTTPServer:
     """서버를 만듦(아직 serve_forever 전). 테스트는 device_check 를 바꿔 127.0.0.1 에 띄웁니다."""
     secure = ssl_ctx is not None
+    audit = audit or Audit()
+    alfred = alfred or apps.AlfredRunner(audit=audit.add)
+    timetable = timetable or apps.TimetableStore()
+    approval = approval or ApprovalKey()
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "sync-note-admin"
@@ -56,14 +68,14 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
         def ip(self) -> str:
             return self.client_address[0]
 
-        def _session(self):
+        def _session(self, *, touch: bool = True):
             jar = SimpleCookie()
             try:
                 jar.load(self.headers.get("Cookie", ""))
             except Exception:  # noqa: BLE001
                 pass
             sid = jar[COOKIE].value if COOKIE in jar else None
-            s = gatekeeper.session(sid, self.ip)
+            s = gatekeeper.session(sid, self.ip, touch=touch)
             return s, s.sid != sid
 
         def _send(self, code: int, body: bytes, ctype: str, *, session=None, new=False, extra=None) -> None:
@@ -96,9 +108,102 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
             gatekeeper.set_device(s, d.ok, d.name)
             return d
 
+        # -- 관리 API ---------------------------------------------------------
+        def _enter(self, *, touch: bool = True):
+            """요청마다 기기와 게이트를 다시 확인. 통과면 (세션, 기기), 아니면 답을 보내고 None."""
+            s, new = self._session(touch=touch)
+            d = self._device(s)
+            if not d.ok or s.step != "done":
+                self._json(401, {"error": "gate"}, session=s, new=new)
+                return None
+            return s, d
+
+        def _app_error(self, exc: apps.AppError) -> None:
+            self._json(exc.code, {"error": exc.error, "message": exc.message})
+
+        def _approved(self, s) -> bool:
+            """승인이 살아 있나. 아니면 답을 보내고 False."""
+            if gatekeeper.approved(s):
+                return True
+            self._json(403, {"error": "approve", "configured": approval.configured()})
+            return False
+
+        def _get_api(self, path: str, query: dict):
+            got = self._enter(touch="poll" not in query)
+            if got is None:
+                return None
+            s, d = got
+            base = {"server": label, "device": d.name, "user": s.pc_user, "approved": gatekeeper.approved(s)}
+            try:
+                if path == "/api/alfred":
+                    since = query.get("since", "0")
+                    return self._json(200, {**base, **alfred.state(int(since) if since.isdigit() else 0)})
+                if path == "/api/timetable":
+                    return self._json(200, {**base, **timetable.read()})
+            except apps.AppError as exc:
+                return self._app_error(exc)
+            a = alfred.state(1 << 60)
+            try:
+                up, tt_error = timetable.read(count=1)["upcoming"], ""
+            except apps.AppError as exc:
+                up, tt_error = [], exc.message
+            return self._json(200, {**base, "approval_ready": approval.configured(),
+                                    "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
+                                    "upcoming": next((u for u in up if u["skipped"] is None), None),
+                                    "timetable_error": tt_error,
+                                    "sessions": gatekeeper.active(s), "events": audit.recent()})
+
+        def _post_api(self, path: str, data: dict):
+            got = self._enter()
+            if got is None:
+                return None
+            s, d = got
+            who = {"device": d.name, "ip": self.ip}
+            if path == "/api/approve":
+                wait = gatekeeper.locked(self.ip, "approve")
+                if wait:
+                    return self._json(423, {"retry_after": wait})
+                if not approval.configured():
+                    return self._json(503, {"error": "not_configured"})
+                if not approval.check(str(data.get("key", ""))):
+                    left, lock = gatekeeper.fail(self.ip, "approve")
+                    audit.add("승인 키", ok=False, detail="잠김" if lock else "틀림", **who)
+                    return self._json(423, {"retry_after": lock}) if lock else self._json(401, {"left": left})
+                gatekeeper.passed(self.ip, "approve")
+                gatekeeper.approve(s)
+                audit.add("승인 키", detail="5분 승인", **who)
+                return self._json(200, {"approved": gatekeeper.approved(s)})
+            if path == "/api/sessions/revoke":           # 막는 동작이라 승인 없이 바로
+                n = gatekeeper.revoke_others(s)
+                audit.add("다른 접속 끊기", detail=f"{n}개", **who)
+                return self._json(200, {"revoked": n})
+            try:
+                if path == "/api/alfred/stop":
+                    alfred.stop()
+                    audit.add("작업 중지", **who)
+                    return self._json(200, alfred.state(1 << 60))
+                if path == "/api/alfred/run":
+                    action, opts = str(data.get("action", "")), data.get("opts", {})
+                    if not isinstance(opts, dict):
+                        raise apps.AppError(400, "bad_value", "요청 형식이 올바르지 않습니다.")
+                    if apps.needs_approval(action, opts) and not self._approved(s):
+                        return None
+                    alfred.run(action, opts, **who)
+                    return self._json(202, alfred.state(1 << 60))
+                if not self._approved(s):
+                    return None
+                saved = timetable.write(data)
+                audit.add("시간표 저장", detail=f"수업 {len(saved['courses'])}개", **who)
+                return self._json(200, saved)
+            except apps.AppError as exc:
+                return self._app_error(exc)
+
         # -- GET --------------------------------------------------------------
         def do_GET(self):  # noqa: N802
-            path = urlsplit(self.path).path
+            url = urlsplit(self.path)
+            path = url.path
+            if path in API_GET:
+                return self._get_api(path, dict(parse_qsl(url.query, keep_blank_values=True)))
             if path == "/healthz":
                 return self._send(200, b"ok", "text/plain; charset=utf-8")
             if path == "/favicon.ico":
@@ -120,17 +225,15 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 if not d.ok or s.step != "done":
                     return self._send(303, b"", "text/plain; charset=utf-8", session=s, new=new,
                                       extra={"Location": "/"})
-                title, bat = APPS[path]
-                html = (STATIC / "soon.html").read_text(encoding="utf-8").replace("{title}", title) \
-                    .replace("{bat}", bat)
-                return self._send(200, html.encode("utf-8"), "text/html; charset=utf-8", session=s, new=new)
+                return self._send(200, (STATIC / APPS[path]).read_bytes(), "text/html; charset=utf-8",
+                                  session=s, new=new)
             return self._send(404, b"not found", "text/plain; charset=utf-8")
 
         def do_HEAD(self):  # noqa: N802
             return self.do_GET()
 
         # -- POST -------------------------------------------------------------
-        def _body(self) -> dict | None:
+        def _body(self, limit: int = MAX_BODY) -> dict | None:
             """JSON + 같은 출처만(CSRF). 아니면 None."""
             ctype = self.headers.get("Content-Type", "").split(";")[0].strip().lower()
             origin = self.headers.get("Origin", "")
@@ -141,7 +244,7 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                 n = int(self.headers.get("Content-Length", "0"))
             except ValueError:
                 return None
-            if n <= 0 or n > MAX_BODY:
+            if n <= 0 or n > limit:
                 return None
             try:
                 data = json.loads(self.rfile.read(n).decode("utf-8"))
@@ -151,6 +254,9 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
 
         def do_POST(self):  # noqa: N802
             path = urlsplit(self.path).path
+            if path in API_POST:
+                data = self._body(MAX_BODY_TIMETABLE if path == "/api/timetable" else MAX_BODY)
+                return self._json(400, {"error": "bad_request"}) if data is None else self._post_api(path, data)
             if path not in ("/api/gate/student", "/api/gate/pc", "/api/gate/logout"):
                 return self._send(404, b"not found", "text/plain; charset=utf-8")
             data = self._body()
@@ -180,12 +286,17 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
             if not ok:
                 left, lock = gatekeeper.fail(self.ip, gate)
                 log.info("관리 서버 게이트 %s 실패: %s (%s)", gate, self.ip, d.name)
+                audit.add("학번 확인" if gate == "student" else "PC 계정 확인", device=d.name, ip=self.ip, ok=False,
+                          detail="잠김" if lock else "틀림")
                 if lock:
                     log.warning("관리 서버 게이트 %s 잠김 %d초: %s (%s)", gate, lock, self.ip, d.name)
                     return self._json(423, {"retry_after": lock}, session=s, new=new)
                 return self._json(401, {"left": left}, session=s, new=new)
             gatekeeper.passed(self.ip, gate)
             gatekeeper.advance(s, gate, who=who)
+            if s.step == "done":
+                s, new = gatekeeper.rotate(s), True
+                audit.add("접속", device=d.name, ip=self.ip)
             log.info("관리 서버 게이트 %s 통과: %s (%s)", gate, self.ip, d.name)
             return self._state(s, d, new=new)
 
@@ -224,6 +335,16 @@ def _tls(dns_name: str, state_dir: Path) -> ssl.SSLContext | None:
     except Exception as exc:  # noqa: BLE001
         log.warning("https 인증서(tailscale cert)를 쓰지 못해 http 로 엽니다: %s", exc)
         return None
+
+
+def print_new_key() -> int:
+    from .approval import create_and_store
+
+    key = create_and_store()
+    print("새 승인 키입니다. 지금 한 번만 보입니다 — 비밀번호 관리자에 넣고 이 창을 닫으세요.\n")
+    print(f"    {key}\n")
+    print("이전 키는 바로 무효가 됐습니다. 이 PC 에는 해시만 저장했습니다.")
+    return 0
 
 
 def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
@@ -266,7 +387,10 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         log.info("관리 서버가 이미 실행 중입니다(%s)", url)
         return 0
     label = f"{node.dns_name.split('.')[0] or node.host_name} ({node.ipv4}:{port})"
-    srv = make_server(node.ipv4, port, label=label,
+    audit = Audit(Layout(cfg.data_dir).state / "admin_server" / "audit.jsonl")
+    if not ApprovalKey().configured():
+        log.warning("승인 키가 없어 외부 전송·설정 저장은 막혀 있습니다(python -m syncnote admin-server --new-key)")
+    srv = make_server(node.ipv4, port, label=label, audit=audit,
                       gatekeeper=Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60),
                       device_check=lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh),
                       ssl_ctx=ctx)
@@ -300,5 +424,8 @@ def main(argv: list[str] | None = None) -> int:
                                  description="Tailscale 망 안의 상시 관리 서버(3중 게이트)")
     ap.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올림")
     ap.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
+    ap.add_argument("--new-key", action="store_true", help="승인 키를 새로 만들어 한 번 보여 줌")
     args = ap.parse_args(argv)
+    if args.new_key:
+        return print_new_key()
     return run(load(lenient=True), publish_only=args.publish_only, dry_run=args.dry_run)

@@ -8,6 +8,7 @@
 <meta name="color-scheme" content="dark">
 <title>sync-note 관리 서버</title>
 <link rel="stylesheet" href="/static/gate.css">
+<link rel="stylesheet" href="/static/app.css">
 </head>
 <body>
 <main>
@@ -42,12 +43,18 @@
 
   <section id="home" hidden>
     <nav class="apps" aria-label="관리 화면">
-      <a href="/alfred"><b>Alfred 관리</b><span>카메라 세션과 클라우드 녹화</span></a>
-      <a href="/timetable"><b>시간표 편집</b><span>수업 시간과 녹화 설정</span></a>
+      <a href="/alfred"><b>Alfred 관리</b><span>카메라 세션과 클라우드 녹화</span><span class="state" id="st-alfred">상태 확인 중…</span></a>
+      <a href="/timetable"><b>시간표 편집</b><span>녹화할 수업과 휴일</span><span class="state" id="st-timetable">상태 확인 중…</span></a>
     </nav>
+    <p class="note warn" id="no-key" hidden>승인 키가 없어 외부 전송과 시간표 저장이 막혀 있습니다. 서버 PC에서 <code>python -m syncnote admin-server --new-key</code>를 실행하세요.</p>
+    <div class="bar" id="sec-bar"><h3>접속 중인 기기</h3><button type="button" class="btn del" id="revoke" hidden>다른 접속 끊기</button></div>
+    <ul class="list" id="sessions"></ul>
+    <h3>최근 활동</h3>
+    <ul class="list" id="events"></ul>
     <div class="foot"><span id="who"></span><button type="button" id="logout">로그아웃</button></div>
   </section>
 </main>
 <script src="/static/gate.js" defer></script>
+<script src="/static/home.js" defer></script>
 </body>
 </html>

@@ -9,7 +9,8 @@ import threading
 
 import pytest
 
-from syncnote.admin_server import checks, gate, link
+from syncnote.admin_server import approval, apps, checks, gate, link
+from syncnote.admin_server.audit import Audit
 from syncnote.admin_server.gate import Gatekeeper
 from syncnote.admin_server.server import make_server
 from syncnote.stream import tailnet
@@ -234,7 +235,7 @@ def test_full_gate_flow(srv, caplog):
     r = c.req("POST", "/api/gate/pc", {"user": "owner", "password": ""})
     assert r.status == 200 and r.json["step"] == "done" and r.json["pc_user"] == "owner"
     r = c.req("GET", "/alfred")
-    assert r.status == 200 and b"alfred_admin.bat" in r.body
+    assert r.status == 200 and b"/static/alfred.js" in r.body
 
     r = c.req("POST", "/api/gate/logout", {})
     assert r.json["step"] == "student"
@@ -314,3 +315,206 @@ def test_disabled_server_exits_quietly():
         def get(self, k, d=None):
             return {"enabled": False} if k == "admin_server" else d
     assert server.run(Cfg()) == 0
+
+
+# ---------------------------------------------------------------------------
+# 관리 화면 — 요청마다 재확인 · 승인 키 · 작업 · 시간표
+# ---------------------------------------------------------------------------
+KEY = "ABCD-EFGH-JKMN-PQRS-TVWX"
+TOML = """[general]
+machine_label = "keep-me"
+
+[[recording.timetable]]
+name = "수학"
+day = "mon"
+start = "09:00"
+end = "10:30"
+"""
+
+
+@pytest.fixture()
+def web(tmp_path):
+    import sys
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(TOML, encoding="utf-8")
+    session = tmp_path / "alfred_session.json"
+    device = {"r": checks.DeviceResult(True, "127.0.0.1", name="my-phone")}
+    audit = Audit(tmp_path / "audit.jsonl")
+    calls = []
+
+    def popen(argv, **kw):                                      # 진짜 작업 대신 짧은 파이썬
+        import subprocess
+        calls.append(argv)
+        code = "print('token=abc123 C:/Users/someone/x')"
+        if "doctor" in argv:
+            code = "import time;print('go',flush=True);time.sleep(30)"
+        return subprocess.Popen([sys.executable, "-c", code], **kw)
+
+    runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
+    stored = {"h": approval.hash_key(KEY)}
+    gk = Gatekeeper()
+    s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
+                    student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
+                    alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
+                    approval=approval.ApprovalKey(lambda: stored["h"]), audit=audit)
+    threading.Thread(target=s.serve_forever, daemon=True).start()
+    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "stored": stored, "gk": gk,
+           "audit": audit, "runner": runner}
+    yield s
+    runner.stop()
+    s.shutdown()
+    s.server_close()
+
+
+def enter(s) -> Client:
+    c = Client(s.server_address[1])
+    c.req("GET", "/api/gate")
+    c.req("POST", "/api/gate/student", {"id": "1", "password": "pw"})
+    before = c.cookie
+    assert c.req("POST", "/api/gate/pc", {"user": "owner", "password": ""}).json["step"] == "done"
+    assert c.cookie != before                                    # 통과하면 쿠키 값이 바뀜(세션 고정 방지)
+    return c
+
+
+def settle(c, n=100):
+    import time
+    for _ in range(n):
+        r = c.req("GET", "/api/alfred?poll")
+        if not r.json["running"]:
+            return r.json
+        time.sleep(0.05)
+    raise AssertionError("작업이 끝나지 않음")
+
+
+def run(c, action, **opts):
+    return c.req("POST", "/api/alfred/run", {"action": action, "opts": opts})
+
+
+def test_every_api_needs_the_gate_and_rechecks_device(web):
+    from syncnote.admin_server import server
+    c = Client(web.server_address[1])
+    c.req("GET", "/api/gate")
+    for p in server.API_GET:
+        assert c.req("GET", p).status == 401
+    for p in server.API_POST:
+        assert c.req("POST", p, {}).status == 401
+    assert web.x["calls"] == [] and web.x["cfg"].read_text(encoding="utf-8") == TOML
+    c = enter(web)
+    assert c.req("GET", "/api/overview").status == 200
+    for p in server.API_POST:
+        assert c.req("POST", p, {}, origin="http://evil.example").status == 400
+    web.x["device"]["r"] = checks.DeviceResult(False, "127.0.0.1", reason="unknown_device")
+    assert c.req("GET", "/api/overview").status == 401            # 기기가 목록에서 빠지면 바로 끊김
+    web.x["device"]["r"] = checks.DeviceResult(True, "127.0.0.1", name="my-phone")
+    assert c.req("GET", "/api/overview").status == 401            # 돌아와도 처음부터
+
+
+def test_risky_actions_need_approval_key(web):
+    c = enter(web)
+    for action, opts in (("login", {}), ("secret", {}), ("cloud", {"dry_run": False}), ("cloud", {}),
+                         ("cloud", {"dry_run": "true"}), ("upload", {}), ("nope", {})):
+        assert run(c, action, **opts).status == 403, action
+    assert web.x["calls"] == []
+    assert c.req("POST", "/api/approve", {"key": "wrong"}).json == {"left": gate.MAX_FAILS - 1}
+    assert c.req("POST", "/api/approve", {"key": KEY.lower()}).status == 200
+    assert run(c, "nope").status == 404
+    assert run(c, "cloud", dry_run=False, minutes=3).status == 202
+    assert web.x["calls"][-1][-3:] == ["minutes=3", "-f", "dry_run=false"]
+    settle(c)
+    assert KEY not in (web.x["audit"].path.read_text(encoding="utf-8"))
+    web.x["stored"]["h"] = ""                                     # 키가 없으면 닫힌 채 실패
+    c2 = enter(web)
+    assert c2.req("POST", "/api/approve", {"key": KEY}).status == 503
+    assert run(c2, "login").status == 403
+
+
+def test_approval_expires_and_locks():
+    clock = Clock()
+    g = Gatekeeper(now=clock)
+    s = g.session(None, "ip")
+    g.approve(s)
+    assert g.approved(s) == gate.APPROVE_SEC
+    clock.t += gate.APPROVE_SEC
+    assert g.approved(s) == 0
+    assert not approval.matches("", approval.hash_key(KEY)) and not approval.matches(KEY, "")
+    assert approval.normalize(approval.new_key()) != approval.normalize(approval.new_key())
+
+
+def test_polling_does_not_keep_session_alive():
+    clock = Clock()
+    g = Gatekeeper(idle_sec=60, now=clock)
+    s = g.session(None, "ip")
+    for _ in range(3):
+        clock.t += 25
+        cur = g.session(s.sid, "ip", touch=False)
+    assert cur.sid != s.sid
+
+
+def test_secret_needs_verified_and_unchanged_session(web):
+    c = enter(web)
+    c.req("POST", "/api/approve", {"key": KEY})
+    assert run(c, "verify").json["error"] == "no_session"
+    web.x["session"].write_text("{}", encoding="utf-8")
+    assert run(c, "secret").json["error"] == "not_verified"
+    assert run(c, "verify", expect_account="attacker").status == 202
+    assert "--require" in web.x["calls"][-1] and "attacker" not in web.x["calls"][-1]
+    st = settle(c)
+    assert st["verified"] and st["next"] == 3 and st["done"] == [1, 2]
+    text = "\n".join(c.req("GET", "/api/alfred").json["log"])
+    assert "abc123" not in text and "someone" not in text         # 로그는 가려서 보냄
+    web.x["session"].write_text('{"other": 1}', encoding="utf-8")                   # 다른 세션으로 바뀜 → 점검 무효
+    assert not c.req("GET", "/api/alfred").json["verified"]
+    assert run(c, "secret").json["error"] == "not_verified"
+
+
+def test_run_validates_one_at_a_time_and_stops(web):
+    c = enter(web)
+    c.req("POST", "/api/approve", {"key": KEY})
+    for bad in ("--state", "../../x", "a/b", "", 3, "x" * 60):
+        assert run(c, "login", profile=bad).status == 400, bad
+    for bad in (0, 9999, "45", True):
+        assert run(c, "login", wait=bad).status == 400, bad
+    assert web.x["calls"] == []
+    assert run(c, "doctor").status == 202
+    assert run(c, "verify").json["error"] == "busy"
+    c.req("POST", "/api/alfred/stop", {})
+    assert settle(c)["failed"] is None
+
+
+def test_timetable_save_conflict_and_validation(web):
+    c = enter(web)
+    d = c.req("GET", "/api/timetable").json
+    assert [x["name"] for x in d["courses"]] == ["수학"]
+    body = {"courses": d["courses"], "holidays": [{"day": "2026-12-28", "name": "쉼"}], "base": d["base"]}
+    assert c.req("POST", "/api/timetable", body).status == 403
+    c.req("POST", "/api/approve", {"key": KEY})
+    evil = {**d["courses"][0], "name": 'x"\n[admin_server]\nenabled = false'}
+    assert c.req("POST", "/api/timetable", {**body, "courses": [evil]}).status == 400
+    for k, v in (("end", "08:00"), ("days", []), ("days", ["xyz"]), ("color", "red"), ("name", "")):
+        assert c.req("POST", "/api/timetable", {**body, "courses": [{**d["courses"][0], k: v}]}).status == 400, k
+    r = c.req("POST", "/api/timetable", body)
+    assert r.status == 200 and r.json["holidays"] == [{"day": "2026-12-28", "name": "쉼"}]
+    assert 'machine_label = "keep-me"' in web.x["cfg"].read_text(encoding="utf-8")
+    r = c.req("POST", "/api/timetable", body)                     # 옛 base 로 다시 → 덮어쓰지 않음
+    assert r.status == 409 and r.json["error"] == "conflict"
+
+
+def test_revoke_others_and_audit(web):
+    a, b = enter(web), enter(web)
+    o = a.req("GET", "/api/overview").json
+    assert [s["me"] for s in o["sessions"]] == [True, False]
+    assert a.req("POST", "/api/sessions/revoke", {}).json == {"revoked": 1}
+    assert b.req("GET", "/api/overview").status == 401 and a.req("GET", "/api/overview").status == 200
+    ev = a.req("GET", "/api/overview").json["events"]
+    assert ev[0]["event"] == "다른 접속 끊기" and Audit(web.x["audit"].path).recent(1)[0]["event"] == ev[0]["event"]
+
+
+def test_static_files_exist_and_have_no_inline_script():
+    import re
+
+    from syncnote.admin_server import server
+    for name in [*server.STATIC_FILES, *server.APPS.values(), "gate.html"]:
+        text = (server.STATIC / name).read_text(encoding="utf-8")
+        if name.endswith(".html"):                                # CSP default-src 'self'
+            assert not re.search(r"<script(?![^>]*src=)|<style|\sstyle=|\son\w+=", text), name
