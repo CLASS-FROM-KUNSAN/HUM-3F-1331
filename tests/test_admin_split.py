@@ -168,8 +168,8 @@ def test_core_alive_needs_the_right_key(chan, tmp_path):
     assert not channel.core_alive(tmp_path)
     chan.publish(tmp_path, host="100.64.0.1", port=1, https=False)
     assert channel.core_alive(tmp_path)
-    d = json.loads((tmp_path / "web.json").read_text())
-    (tmp_path / "web.json").write_text(json.dumps({**d, "key": "00" * 32}))
+    d = json.loads((tmp_path / "web.json").read_text(encoding="utf-8"))
+    (tmp_path / "web.json").write_text(json.dumps({**d, "key": "00" * 32}), encoding="utf-8")
     assert not channel.core_alive(tmp_path)
 
 
@@ -213,7 +213,7 @@ def test_web_runs_alone_as_another_account_and_cannot_read_secrets():
         link.chmod(0o750)
         shutil.copy(PKG / "web.py", d / "web.py")
         secret = d / "token"
-        secret.write_text("ghp_x")
+        secret.write_text("ghp_x", encoding="utf-8")
         secret.chmod(0o600)
         with socket.socket() as s:
             s.bind(("127.0.0.1", 0))
