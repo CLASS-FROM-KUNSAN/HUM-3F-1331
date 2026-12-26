@@ -289,7 +289,7 @@ class _Runner:
 
     def validate(self, action, opts):
         if action not in {"login", "verify"}:
-            raise core.apps.AppError(404, "unknown_action", "없음")
+            raise core.apps.AppError("unknown_action")
 
     def run(self, *a, **k):
         pass

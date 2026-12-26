@@ -16,7 +16,7 @@ from multiprocessing.connection import Client, Listener, answer_challenge, deliv
 from pathlib import Path
 
 from ..logging_setup import get as get_logger
-from . import tcptable, web
+from . import errors, tcptable, web
 
 log = get_logger("admin_server.channel")
 MAX_REQ = web.MAX_BODY * 6 + 64 * 1024     # JSON 으로 감싸면 글자마다 늘어날 수 있음
@@ -89,7 +89,10 @@ class Channel:
                 if not isinstance(req, dict):
                     return
                 if req.get("v") != web.PROTOCOL:
-                    head, body = {"status": 503, "type": "text/plain; charset=utf-8"}, OLD_WEB.encode("utf-8")
+                    status, e = errors.make("old_web")
+                    api = web.is_api(req.get("target"))
+                    head = {"status": status, "type": "application/json; charset=utf-8" if api else "text/html; charset=utf-8"}
+                    body = json.dumps(e, ensure_ascii=False).encode("utf-8") if api else web.error_page(status, e)
                 else:
                     r = self._handle(req, self.peer_pid(peer))
                     head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location}

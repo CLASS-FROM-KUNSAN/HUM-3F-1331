@@ -5,6 +5,7 @@ let T=null,saved="",editing=-1;
 const mins=t=>{const [h,m]=t.split(":");return h*60+ +m};
 const snap=()=>JSON.stringify([T.courses,T.holidays]);
 const dirty=()=>T&&snap()!==saved;
+net.hold=()=>!!dirty();          // 고친 것이 있으면 접속이 끝나도 화면을 떠나지 않음
 function clashes(){
   const out=[];
   D.forEach((d,i)=>{const c=T.courses.filter(x=>x.days.includes(d)).sort((a,b)=>mins(a.start)-mins(b.start));
@@ -57,7 +58,7 @@ function draw(){
 }
 function take(d){T=d;saved=snap();$("#server").textContent=d.server||$("#server").textContent;if("approved" in d)showApproval(d.approved);lock(false);draw()}
 function lock(v){$("#add").disabled=$("#addhol").disabled=v}
-async function load(){const r=await call("/api/timetable");if(r.status===200){msg("");take(r.data)}else{msg(failText(r),["다시 읽기",load]);status("읽지 못함","bad");lock(true)}}
+async function load(){const r=await call("/api/timetable");if(r.ok){msg("");take(r.data)}else{msg(failText(r),["다시 읽기",load]);status("읽지 못함","bad");lock(true)}}
 const say=(id,t)=>{$(id).textContent=t;$(id).hidden=!t};
 function edit(i){
   editing=i;const c=i<0?{name:"",days:[],start:"09:00",end:"10:30",room:"",professor:"",course_id:"",language:"",color:T.palette[T.courses.length%T.palette.length]}:T.courses[i];
@@ -90,8 +91,8 @@ $("#dosave").addEventListener("click",async()=>{
   const r=await guarded("/api/timetable",{courses:T.courses,holidays:T.holidays,base:T.base},"시간표를 저장합니다. 자동 녹화가 이 시간표를 따릅니다.");
   b.disabled=false;b.textContent="저장";
   if(!r)return;
-  if(r.status===200)take(r.data);
-  else{if(r.data.error==="conflict")msg("그사이 다른 곳에서 시간표가 바뀌어 저장하지 않았습니다. 최신 시간표를 불러오면 여기서 고친 내용은 사라집니다.",["최신 시간표 불러오기",load]);else msg(failText(r));scrollTo({top:0})}
+  if(r.ok)take(r.data);
+  else{if(r.error==="conflict")msg("그사이 다른 곳에서 시간표가 바뀌어 저장하지 않았습니다. 최신 시간표를 불러오면 여기서 고친 내용은 사라집니다.",["최신 시간표 불러오기",load]);else msg(failText(r));scrollTo({top:0})}
 });
 addEventListener("beforeunload",e=>{if(dirty())e.preventDefault()});
 load();

@@ -229,7 +229,7 @@ def test_full_gate_flow(srv, caplog):
 
     assert c.req("POST", "/api/gate/pc", {"user": "owner", "password": ""}).status == 409
     r = c.req("POST", "/api/gate/student", {"id": "20231234", "password": "wrong-pw-9"})
-    assert r.status == 401 and r.json == {"left": gate.MAX_FAILS - 1}
+    assert r.status == 401 and r.json["error"] == "wrong" and r.json["left"] == gate.MAX_FAILS - 1
     r = c.req("POST", "/api/gate/student", {"id": "20231234", "password": "secret-pw-1"})
     assert r.status == 200 and r.json["step"] == "pc" and r.json["student"] == "20231234"
     r = c.req("POST", "/api/gate/pc", {"user": "owner", "password": ""})
@@ -529,7 +529,7 @@ def test_risky_actions_need_a_code_from_the_private_report(web):
     wrong = f"{(int(code) + 1) % 10 ** 8:08d}"
     for bad in (wrong, "", f"{code[:4]}-{code[4:]}", "１" * 8):               # 다듬지 않고 그대로 비교
         if bad == wrong:
-            assert c.req("POST", "/api/approve", {"code": bad}).json == {"left": gate.MAX_FAILS - 1}
+            assert c.req("POST", "/api/approve", {"code": bad}).json["left"] == gate.MAX_FAILS - 1
         else:
             assert c.req("POST", "/api/approve", {"code": bad}).status == 401
     other = enter(web)

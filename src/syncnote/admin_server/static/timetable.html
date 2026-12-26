@@ -11,6 +11,7 @@
 </head>
 <body>
 <main class="week">
+  <noscript><p class="note" data-tone="bad"><span>이 화면은 JavaScript가 있어야 합니다. 브라우저 설정에서 켠 뒤 새로 고치세요.</span></p></noscript>
   <div class="stack">
     <header class="top"><a class="back" href="/">‹ 홈</a><div><h1>시간표 편집</h1><p class="sub" id="server"></p></div><span class="status" id="status" role="status">읽는 중…</span></header>
     <div class="note" id="msg" role="alert" hidden></div>
@@ -45,6 +46,7 @@
     <p class="err" id="hd-err" role="alert" hidden></p>
     <div class="dialog-acts"><button type="button" class="btn" id="hd-no">취소</button><button type="button" class="btn btn-primary" id="hd-ok">추가</button></div></div></dialog>
 </main>
+<script src="/static/net.js" defer></script>
 <script src="/static/common.js" defer></script>
 <script src="/static/timetable.js" defer></script>
 </body>

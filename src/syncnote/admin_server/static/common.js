@@ -1,17 +1,9 @@
 /* 관리 화면 공통: 요청 · 승인 창. 권한 판단은 모두 서버가 합니다(여기서는 안내만).
-   401 gate = 처음부터 · 403 approve = 승인 코드 필요 · 그 밖은 {message} */
+   요청과 실패의 모양은 net.js. approve = 승인 창을 띄움 · 그 밖은 title·message 를 그대로 */
 "use strict";
 const $=s=>document.querySelector(s);
 const el=(tag,cls,text)=>{const e=document.createElement(tag);if(cls)e.className=cls;if(text!==undefined)e.textContent=text;return e};
-async function call(path,body){
-  let r;
-  try{r=await fetch(path,body===undefined?{cache:"no-store"}:{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)})}
-  catch{return {status:0,data:{message:"서버에 연결할 수 없습니다. 이 기기의 Tailscale과 서버 PC를 확인하세요."}}}
-  const data=await r.json().catch(()=>({}));
-  if(r.status===401&&data.error==="gate"){try{sessionStorage.setItem("expired","1")}catch{/* 안내만 빠짐 */}location.href="/";return new Promise(()=>{})}
-  return {status:r.status,data};
-}
-const failText=r=>r.data.message||"서버가 요청을 처리하지 못했습니다. 잠시 뒤 다시 시도하세요.";
+const call=net.api,failText=net.say;
 
 /* 화면 위 안내문. act = [버튼 글자, 할 일] */
 function msg(text,act,tone="bad"){
@@ -67,22 +59,21 @@ function askApproval(what,by={}){
       if(by.alarm){again.hidden=true;note("warn","경보 중이라 인증 앱 코드로만 승인할 수 있습니다.")}else note("info","인증 앱에 지금 보이는 코드를 넣으세요. 코드 하나는 한 번만 쓸 수 있습니다.");
       again.disabled=go.disabled=i.disabled=false;i.focus()};
     const note=(tone,t)=>{n.dataset.tone=tone;nt.textContent=t};
-    const locked=r=>`여러 번 틀려 잠겼습니다. ${Math.ceil(r.data.retry_after/60)}분 뒤에 다시 시도하세요.`;
     const ask=async()=>{
       say("");i.value="";mode(false);again.disabled=go.disabled=i.disabled=true;
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
       const r=await call("/api/approve/request",{});if(byApp)return;again.disabled=false;
       const chk=r.data&&r.data.check?` 확인값 ${r.data.check} — GitHub에 보이는 값과 같은지 보세요.`:"";
-      if(r.status===502&&r.data.console){             /* 권한 분리: 토큰은 웹으로 받지 않음 → 서버 PC 콘솔 */
+      if(r.error==="report"&&r.data.console){             /* 권한 분리: 토큰은 웹으로 받지 않음 → 서버 PC 콘솔 */
         box.hidden=true;link.hidden=true;make.hidden=true;
         note("bad",`${failText(r)} 서버 PC에서 python -m syncnote admin-server --owner-token 을 실행해 이 작업을 승인하세요.${chk}`);
         go.textContent="서버 PC에서 승인했습니다. 계속";go.disabled=false;ok=true;go.focus();return}
-      if(r.status===502&&r.data.totp){               /* GitHub 코드를 못 보냄 → 인증 앱으로(토큰은 마지막 수단이라 열지 않음) */
+      if(r.error==="report"&&r.data.totp){               /* GitHub 코드를 못 보냄 → 인증 앱으로(토큰은 마지막 수단이라 열지 않음) */
         useApp();note("warn",`${failText(r)} 인증 앱 코드로 승인하세요.`);return}
-      if(r.status===502&&r.data.token){
+      if(r.error==="report"&&r.data.token){
         mode(true);note("bad",`${failText(r)} 인증 앱도 등록돼 있지 않아, 마지막 수단으로 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 넣은 토큰은 확인한 뒤 바로 폐기하며 되돌릴 수 없습니다. 다른 곳에서 쓰는 토큰 말고 새로 만들어 넣으세요.`);
         go.disabled=i.disabled=false;i.focus();return}
-      if(r.status!==200){note("bad",r.status===423?locked(r):failText(r));return}
+      if(!r.ok){note("bad",failText(r));return}
       note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.${chk}`);
       link.href=r.data.url;link.hidden=false;go.disabled=i.disabled=false;i.focus();
     };
@@ -91,12 +82,9 @@ function askApproval(what,by={}){
       const code=i.value.trim();if(!code){say(byApp?"6자리 코드를 입력하세요.":byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
       go.disabled=true;if(byToken){link.hidden=true;go.textContent="확인하고 폐기하는 중…"}
       const r=await (byApp?call("/api/approve/totp",{code}):byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";if(byToken)go.textContent="토큰 확인";
-      if(r.status===200&&byToken){revoke(r.data);return}
-      if(r.status===200){ok=true;showApproval(r.data.approved);d.close();return}
-      if(r.status===401)say(`승인 코드가 맞지 않습니다. ${r.data.left}번 더 틀리면 잠깁니다.`);
-      else if(r.status===423)say(locked(r));
-      else if(r.status===410)say("코드가 끝났거나 다른 기기에서 새로 받았습니다. 코드를 다시 받으세요.");
-      else say(failText(r));
+      if(r.ok&&byToken){revoke(r.data);return}
+      if(r.ok){ok=true;showApproval(r.data.approved);d.close();return}
+      say(r.error==="wrong"||r.error==="totp"?r.message:failText(r));
       if(r.data.alive){e.textContent+=" 방금 넣은 토큰은 폐기하지 않아 아직 쓸 수 있습니다. 새로 만든 것이면 토큰 목록에서 지우세요.";
         link.textContent="토큰 목록 열기";link.href="https://github.com/settings/tokens";link.hidden=false}
       i.focus();
@@ -110,6 +98,6 @@ function askApproval(what,by={}){
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */
 async function guarded(path,body,what){
   let r=await call(path,body);
-  if(r.status===403&&r.data.error==="approve"){if(!await askApproval(what,r.data))return null;r=await call(path,body)}
+  if(r.error==="approve"){if(!await askApproval(what,r.data))return null;r=await call(path,body)}
   return r;
 }

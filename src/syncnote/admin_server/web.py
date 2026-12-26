@@ -7,6 +7,9 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import html
 import json
 import posixpath
 import re
@@ -29,8 +32,27 @@ MAX_BODY = 128 * 1024
 MAX_TARGET = 2048
 MAX_REPLY = 8 * 1024 * 1024
 REPLY_SEC = 180                    # GitHub 에 코드를 올리는 요청이 가장 오래 걸림
-CSP = ("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
-       "object-src 'none'")
+# 본체 없이도 보여야 하는 오류 화면의 모양(값은 static/tokens.css 와 같아야 함 — 시험이 확인). 이 글만 CSP 에서 허용
+ERROR_CSS = ("*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#0e1524;color:#e6ebf5;font:16px/1.5 "
+             "\"Malgun Gothic\",\"Apple SD Gothic Neo\",\"Noto Sans CJK KR\",\"Noto Sans KR\",system-ui,sans-serif;word-break:keep-all}"
+             "main{max-width:460px;margin:0 auto;padding:24px 16px 32px}h1{margin:0 0 24px;font-size:24px;line-height:1.3}"
+             "section{padding:16px;border:1px solid #c2414b;border-radius:12px;background:#2a1620}"
+             "h2{margin:0 0 8px;font-size:20px}p{margin:0 0 16px;overflow-wrap:anywhere}"
+             "small{display:block;margin-top:16px;font-size:13px;color:#9fb0ca}"
+             "a{display:flex;align-items:center;justify-content:center;height:44px;border-radius:8px;background:#2563eb;color:#ffffff;"
+             "font-size:14px;font-weight:700;text-decoration:none}a:focus-visible{outline:2px solid #93c5fd;outline-offset:2px}")
+CSP = ("default-src 'self'; style-src 'self' 'sha256-"
+       + base64.b64encode(hashlib.sha256(ERROR_CSS.encode("utf-8")).digest()).decode("ascii")
+       + "'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+AGAIN_SEC = 15                     # 기다리면 풀릴 수 있는 오류 화면이 스스로 다시 여는 간격
+# 본체에 묻지 않고 웹 쪽이 혼자 내는 오류: 코드 → (상태 번호, 제목, 할 일, 기다리면 풀릴 수 있나). 본체 것은 errors.py
+ERRORS = {
+    "core_down": (503, "관리 서버 본체가 꺼져 있습니다", "서버 PC에 로그온돼 있는지 확인하세요. 켜지는 중이면 잠시 뒤 열립니다.", True),
+    "bad_request": (400, "요청을 읽을 수 없습니다", "홈에서 다시 들어가세요. 계속 나오면 화면을 새로 고치세요.", False),
+    "too_long": (414, "주소가 너무 깁니다", "홈에서 다시 들어가세요.", False),
+    "too_big": (413, "보낸 내용이 너무 큽니다", "내용을 줄여 다시 보내세요.", False),
+    "method": (405, "쓸 수 없는 요청입니다", "홈에서 다시 들어가세요.", False),
+}
 Forward = Callable[[dict], dict]   # 요청 → {status, type, body(bytes), cookie, location}
 
 
@@ -85,6 +107,27 @@ def json_depth_ok(body: str, limit: int = 6) -> bool:
             return all(depth(v, d + 1) for v in x)
         return True
     return isinstance(data, dict) and depth(data)
+
+
+def is_api(target: object) -> bool:
+    """화면이 부른 것(JSON 으로 답함). 나머지는 사람이 연 주소라 오류 화면으로 답함."""
+    return isinstance(target, str) and target.startswith("/api/")
+
+
+def error_page(status: int, body: dict) -> bytes:
+    """오류 화면 한 장. 스크립트·다른 파일 없이 뜸(본체가 꺼져도 보여야 하므로)."""
+    esc = lambda k: html.escape(str(body.get(k, "")))  # noqa: E731
+    wait = bool(body.get("retry"))
+    note = f"{AGAIN_SEC}초마다 스스로 다시 확인합니다. " if wait else ""
+    again = "홈으로" if status in (400, 404, 405, 413, 414) else "다시 확인"
+    return ('<!DOCTYPE html>\n<html lang="ko"><head><meta charset="utf-8"><meta name="viewport" '
+            'content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
+            '<meta name="color-scheme" content="dark">'
+            + (f'<meta http-equiv="refresh" content="{AGAIN_SEC}">' if wait else "")
+            + f'<title>{esc("title")} · sync-note</title><style>{ERROR_CSS}</style></head><body><main>'
+              f'<h1>sync-note 관리 서버</h1><section role="alert"><h2>{esc("title")}</h2><p>{esc("message")}</p>'
+              f'<a href="/">{again}</a><small>{note}오류 {esc("error")} · {status}</small></section></main></body></html>'
+            ).encode("utf-8")
 
 
 class CoreDown(Exception):
@@ -149,9 +192,18 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
             if self.command != "HEAD":
                 self.wfile.write(body)
 
-        def _error(self, status: int, error: str, message: str = "") -> None:
-            self._send(status, json.dumps({"error": error, "message": message}, ensure_ascii=False).encode("utf-8"),
-                       "application/json; charset=utf-8")
+        def _error(self, code: str) -> None:
+            status, title, message, retry = ERRORS[code]
+            body = {"error": code, "title": title, "message": message, "retry": retry}
+            if is_api(getattr(self, "path", "")):
+                return self._send(status, json.dumps(body, ensure_ascii=False).encode("utf-8"),
+                                  "application/json; charset=utf-8")
+            return self._send(status, error_page(status, body), "text/html; charset=utf-8")
+
+        def send_error(self, code, message=None, explain=None):
+            """http.server 가 스스로 내는 오류(모르는 메서드, 깨진 요청 줄)도 같은 모양·같은 보안 머리글로."""
+            self.close_connection = True
+            self._error({501: "method", 414: "too_long"}.get(int(code), "bad_request"))
 
         def _cookie(self) -> str:
             jar = SimpleCookie()
@@ -163,17 +215,17 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
 
         def _pass(self, method: str, body: str = "") -> None:
             if len(self.path) > MAX_TARGET:
-                return self._error(414, "too_long")
+                return self._error("too_long")
             target = normalize_target(self.path)
             if target is None or (body and not json_depth_ok(body)):
-                return self._error(400, "bad_request")
+                return self._error("bad_request")
             local = self.connection.getsockname()
             try:
                 r = forward({"method": method, "target": target, "ip": self.client_address[0],
                              "port": int(self.client_address[1]), "local": f"{local[0]}:{local[1]}",
                              "cookie": normalize_cookie(self._cookie()), "body": body})
             except CoreDown:
-                return self._error(503, "core_down", "관리 서버 본체가 꺼져 있습니다. 서버 PC에 로그온돼 있는지 확인하세요.")
+                return self._error("core_down")
             return self._send(r["status"], r["body"], r["type"], cookie=r.get("cookie", ""),
                               location=r.get("location", ""))
 
@@ -191,10 +243,13 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
                 n = int(self.headers.get("Content-Length", "0"))
                 if ctype != "application/json" or not origin or urlsplit(origin).netloc != self.headers.get("Host", ""):
                     n = 0
+                if n > MAX_BODY:
+                    self.close_connection = True      # 본문을 읽지 않고 답함
+                    return self._error("too_big")
                 body = self.rfile.read(n).decode("utf-8") if 0 < n <= MAX_BODY else ""
             except ValueError:                        # 숫자가 아닌 길이 · UTF-8 아님
                 body = ""
-            return self._pass("POST", body) if body else self._error(400, "bad_request")
+            return self._pass("POST", body) if body else self._error("bad_request")
 
     srv = _Server((host, port), Handler)
     if ssl_ctx is not None:

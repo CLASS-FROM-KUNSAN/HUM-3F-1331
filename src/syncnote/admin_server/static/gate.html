@@ -12,8 +12,11 @@
 </head>
 <body>
 <main>
+  <noscript><p class="note" data-tone="bad"><span>이 화면은 JavaScript가 있어야 합니다. 브라우저 설정에서 켠 뒤 새로 고치세요.</span></p></noscript>
   <header class="stack"><h1>sync-note 관리 서버</h1><p class="sub" id="server">접속을 확인하고 있습니다…</p></header>
   <p class="note" id="expired" data-tone="warn" role="status" hidden><span>접속이 끝났습니다. 30분 동안 쓰지 않았거나, 다른 기기에서 끊었거나, 이 기기가 Tailscale에서 빠졌습니다. 다시 확인하세요.</span></p>
+
+  <section class="note" id="down" data-tone="bad" role="alert" hidden><span><b id="down-title"></b><br><span id="down-msg"></span></span><button class="btn" type="button" id="down-retry">다시 확인</button></section>
 
   <ol class="steps" id="gates" aria-label="접속 확인 단계">
     <li class="step" id="g-device" data-state="next">
@@ -56,6 +59,7 @@
 
   <section class="stack" id="home" hidden>
     <div class="note" id="alarm" data-tone="bad" role="alert" hidden><span id="alarm-text"></span><button type="button" class="btn" id="alarm-clear">경보 해제</button></div>
+    <div class="note" id="home-fail" data-tone="bad" role="alert" hidden><span></span><button type="button" class="btn">다시 읽기</button></div>
     <nav class="stack" aria-label="관리 화면">
       <a class="link-card" href="/alfred"><b>Alfred 관리</b><span class="sub">카메라 세션과 클라우드 녹화</span><span class="state" id="st-alfred">읽는 중…</span></a>
       <a class="link-card" href="/timetable"><b>시간표 편집</b><span class="sub">녹화할 수업과 휴일</span><span class="state" id="st-timetable">읽는 중…</span></a>
@@ -72,6 +76,7 @@
     <div class="section-head"><span class="sub" id="who"></span><button type="button" class="btn btn-quiet" id="logout">로그아웃</button></div>
   </section>
 </main>
+<script src="/static/net.js" defer></script>
 <script src="/static/gate.js" defer></script>
 <script src="/static/home.js" defer></script>
 </body>

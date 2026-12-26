@@ -47,7 +47,7 @@ setInterval(()=>{if(S&&S.running)draw()},1000);
 async function load(poll){
   clearTimeout(timer);
   const r=await call(`/api/alfred?since=${seq}${poll?"&poll":""}`);
-  if(r.status===200){
+  if(r.ok){
     if(poll&&r.data.seq<seq){seq=0;$("#log").textContent="";return load(false)}   // 서버가 다시 켜짐
     S=r.data;shownAt=Date.now();showApproval(S.approved);if(lost){lost=false;msg("")}
     if(S.log.length){const L=$("#log"),end=L.scrollHeight-L.scrollTop-L.clientHeight<40;L.append(S.log.join("\n")+"\n");if(end)L.scrollTop=L.scrollHeight}
@@ -62,12 +62,11 @@ async function run(action){
   if(action==="cloud"){const m=num("#minutes",1,350,"녹화 길이");if(m===null)return;opts={minutes:m,dry_run:$("#dry").checked}}
   if(action==="upload")opts={dry_run:$("#dry").checked};
   const r=await guarded("/api/alfred/run",{action,opts},WHAT[action]);
-  if(r&&r.status!==202)msg(failText(r));
-  load(false);
+  await load(false);if(r&&!r.ok)msg(failText(r));
 }
 document.querySelectorAll("[data-act]").forEach(b=>b.addEventListener("click",()=>run(b.dataset.act)));
 $("#dry").addEventListener("change",()=>S&&draw());
-$("#stop").addEventListener("click",async()=>{$("#stop").disabled=true;await call("/api/alfred/stop",{});load(false)});
+$("#stop").addEventListener("click",async()=>{$("#stop").disabled=true;const r=await call("/api/alfred/stop",{});await load(false);if(!r.ok)msg("중지하지 못했습니다. "+failText(r))});
 $("#copylog").addEventListener("click",async()=>{const L=$("#log"),b=$("#copylog");
   try{await navigator.clipboard.writeText(L.textContent);b.textContent="복사됨"}
   catch{getSelection().selectAllChildren(L);b.textContent=document.execCommand("copy")?"복사됨":"선택됨"}      // http 에는 clipboard 가 없음
