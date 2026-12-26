@@ -9,7 +9,7 @@
   송출 종료                  -> comment_on_stop 댓글, close_on_stop 닫기
 
 **로그인 방식(auth = "login", 기본)** 의 링크에는 비밀이 없습니다. 이슈를 읽은 사람도
-학번·비밀번호 없이는 못 듣습니다. 그래서 public 저장소에도 올립니다. 대신 tailnet 이름
+게이트(기기·학번·Windows 계정)를 지나지 않으면 못 듣습니다. 그래서 public 저장소에도 올립니다. 대신 tailnet 이름
 (대개 이메일 주소)과 PC 이름은 적지 않습니다.
 
 **토큰 방식(auth = "token")** 의 링크에는 접속 토큰이 들어갑니다. funnel 에서는 이슈를
@@ -105,7 +105,7 @@ class LinkInfo:
     bitrate: int = 0
     started: str = ""
     token: str = ""
-    login: bool = False      # 링크만으로는 못 들음(학번·비밀번호 필요)
+    login: bool = False      # 링크만으로는 못 들음(게이트를 지나야 함)
     until: str = ""          # 시간표가 정한 끝 시각 (HH:MM). 없으면 ""
 
 
@@ -122,10 +122,9 @@ def _shown(url: str, s: IssueSettings) -> str:
 def access_note(mode: str, login: bool = False) -> str:
     """듣는 사람이 무엇이 있어야 열리는지 — 노출 방식에 따라."""
     if login:
-        where = ("- **Tailscale 앱이 없어도** 브라우저에서 열립니다.\n" if mode == "funnel" else
-                 "- 같은 **Tailscale 망(tailnet)** 에 들어와 있는 기기에서만 열립니다.\n")
-        return where + ("- 송출하는 PC 에 저장된 **학번·비밀번호로 로그인**해야 들립니다. 이 주소만으로는 들을 수 없습니다.\n"
-                        "- 다른 사람은 자기 학교 비밀번호를 넣지 마세요. 맞지 않으며, 넣을 이유도 없습니다.\n")
+        return ("- 같은 **Tailscale 망(tailnet)** 에 들어와 있는 기기에서만 열립니다.\n"
+                "- **기기 → 학번 → Windows 계정**을 모두 확인해야 들립니다. 이 주소만으로는 들을 수 없습니다.\n"
+                "- 다른 사람은 자기 학교 비밀번호를 넣지 마세요. 맞지 않으며, 넣을 이유도 없습니다.\n")
     if mode == "funnel":
         return ("- **Tailscale 앱이 없어도** 링크만 있으면 브라우저·VLC·휴대폰에서 열립니다.\n"
                 "- 링크의 토큰이 열쇠입니다. 토큰이 틀리거나 없으면 열리지 않습니다.\n")

@@ -21,9 +21,12 @@ from __future__ import annotations
 import secrets as pysecrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
+from ..admin_server import checks
 from ..logging_setup import get as get_logger
 from ..recorder import schedule as sched
 from . import capture, gate, hub, notify, screen, tailnet
@@ -58,8 +61,9 @@ class StreamSettings:
     title: str = "실시간 송출"
     max_listeners: int = 0
     client_buffer_kb: int = 2048
-    # "login": 이 PC 에 저장된 학번·비밀번호로 로그인(gate.py). "token": 링크의 토큰.
+    # "login": 기기 → 학번 → Windows 계정 게이트(gate.py). "token": 링크의 토큰.
     auth: str = "login"
+    allowed_devices: list[str] = field(default_factory=list)
     require_token: bool = True
     token: str = ""
     token_bytes: int = 16
@@ -83,7 +87,7 @@ class StreamSettings:
     post_roll_minutes: float = 0
     # tailscale
     ts_enabled: bool = True
-    ts_mode: str = "funnel"
+    ts_mode: str = "serve"
     ts_https_port: int = 443
     ts_use_magicdns: bool = True
     ts_exe: str = ""
@@ -133,6 +137,8 @@ def settings_from(cfg) -> StreamSettings:
                 setattr(out, key, kind(s[key]))
     if "timetable_slots" in s:
         out.timetable_slots = [str(x) for x in s["timetable_slots"] or []]
+    if "allowed_devices" in s:
+        out.allowed_devices = [str(x) for x in s["allowed_devices"] or []]
     mapping = {"enabled": "ts_enabled", "mode": "ts_mode", "https_port": "ts_https_port",
                "use_magicdns": "ts_use_magicdns", "exe": "ts_exe",
                "link_check_sec": "ts_link_check_sec", "require_online": "ts_require_online",
@@ -156,6 +162,15 @@ def settings_from(cfg) -> StreamSettings:
         if key in sc:
             setattr(out.screen, key, type(now)(sc[key]))
     return out
+
+
+def narrow(s: StreamSettings) -> None:
+    """게이트 방식이면 funnel 을 serve 로. 기기 확인은 Tailscale 안에서만 되므로, 인터넷에 열어도 아무도 못 들어오고
+    화면만 드러납니다. 예전 설정 파일에 적힌 funnel 때문에 수업이 비지 않게, 거절하지 않고 좁힙니다."""
+    if s.login and s.ts_enabled and s.ts_mode == "funnel":
+        log.warning('기기까지 확인하려면 Tailscale 안에서만 열어야 합니다. funnel 대신 serve 로 엽니다 '
+                    '([stream.tailscale] mode = "serve" 로 바꾸면 이 안내가 사라집니다).')
+        s.ts_mode = "serve"
 
 
 def check(s: StreamSettings) -> None:
@@ -221,6 +236,8 @@ class Session:
     until: datetime | None = None
     slots: list[sched.Slot] = field(default_factory=list)
     stop_event: threading.Event = field(default_factory=threading.Event)
+    state: Path | None = None            # 게이트의 경보·기록을 둘 곳. 없으면 메모리에만
+    on_alarm: Callable[[str], None] | None = None
     tick: float = 1.0                    # 감시 주기(초). 테스트에서 줄입니다.
 
     # 실행 중 상태
@@ -247,6 +264,13 @@ class Session:
         if s.login or not s.require_token or s.server == "icecast":
             return ""
         return s.token or pysecrets.token_urlsafe(max(8, s.token_bytes))
+
+    def _make_gate(self) -> gate.Gate:
+        s = self.settings
+        # Tailscale 없이 이 PC 에서만 열었을 때(--no-tailscale)는 이 PC 자신만 기기로 인정
+        here = None if s.ts_enabled else (
+            lambda ip: checks.DeviceResult(ip in ("127.0.0.1", "::1"), ip, "이 PC", "not_tailnet"))
+        return gate.Gate(state=self.state, allowed=s.allowed_devices, device_check=here, on_alarm=self.on_alarm)
 
     def _local_port(self) -> int:
         return self.settings.ic_port if self.settings.server == "icecast" else self.settings.port
@@ -593,6 +617,7 @@ class Session:
     # -- 실행 ---------------------------------------------------------
     def run(self, notifier: notify.IssueNotifier | None = None) -> int:
         s = self.settings
+        narrow(s)
         check(s)
         self._notifier = notifier
         if s.ts_enabled:
@@ -616,7 +641,7 @@ class Session:
             if s.server == "builtin":
                 self._hub = hub.Hub(max_listeners=s.max_listeners, client_buffer_kb=s.client_buffer_kb)
                 if s.login:
-                    self._gate = gate.Gate()             # 서버를 다시 열어도 로그인은 그대로
+                    self._gate = self._make_gate()       # 서버를 다시 열어도 로그인은 그대로
                     if not gate.ready():                 # 수업을 비우지 않게 송출은 시작함. 저장하면 바로 들어갈 수 있음
                         log.error("%s", gate.NOT_READY)
                 if s.screen.enabled:

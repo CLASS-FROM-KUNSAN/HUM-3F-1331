@@ -285,10 +285,8 @@ DEFAULTS: dict[str, Any] = {
         # 않고, 끝나고서야 안다. 시간표가 비어 있으면 송출할 시간대가 없어 아무 일도
         # 일어나지 않으므로, 켜 두는 쪽이 안전하다.
         #
-        # ※ 노출 주의: 기본 [stream.tailscale] mode = "funnel" 은 인터넷 어디서나 닿는 주소이고,
-        #   [stream.issue] enabled 가 기본 true 라 그 주소가 GitHub 이슈로 자동 게시된다.
-        #   듣는 것은 auth = "login"(기본) 이 막지만, 로그인 화면 자체는 누구나 볼 수 있다.
-        #   그것도 싫으면 mode = "serve"(tailnet 안에서만).
+        # ※ 노출: 기본은 mode = "serve"(tailnet 안에서만) + auth = "login"(게이트 셋). [stream.issue] enabled 가
+        #   기본 true 라 주소와 수업 시각은 GitHub 이슈로 게시되지만, 주소만으로는 열리지 않는다.
         "schedule_enabled": True,
         # 교실 수업에서 들어야 하는 것은 말소리입니다. "system"(스피커 루프백)은 PC 가
         # 재생하는 소리만 보내므로 교실에서 하는 말이 한 마디도 들어가지 않습니다.
@@ -311,8 +309,9 @@ DEFAULTS: dict[str, Any] = {
         "title": "실시간 송출",
         "max_listeners": 0,
         "client_buffer_kb": 2048,
-        # "login" = 이 PC 에 저장된 학번·비밀번호로 로그인, "token" = 링크의 토큰
+        # "login" = 기기 → 학번 → Windows 계정(관리 서버와 같은 게이트, 접속은 따로), "token" = 링크의 토큰
         "auth": "login",
+        "allowed_devices": [],
         "require_token": True,
         "token": "",
         "token_bytes": 16,
@@ -336,7 +335,7 @@ DEFAULTS: dict[str, Any] = {
         "post_roll_minutes": 0,
         "tailscale": {
             "enabled": True,
-            "mode": "funnel",
+            "mode": "serve",
             "https_port": 443,
             "use_magicdns": True,
             "exe": "",
@@ -842,6 +841,9 @@ def _validate_stream(cfg: Config, errors: list[str]) -> None:
     for key in ("max_listeners", "max_duration_minutes", "idle_stop_minutes",
                 "min_uptime_sec", "restart_on_failure", "pre_roll_minutes", "post_roll_minutes"):
         _positive(cfg, f"stream.{key}", errors, allow_zero=True)
+    names = cfg.get("stream.allowed_devices", [])
+    if not isinstance(names, list) or not all(isinstance(v, str) for v in names):
+        errors.append('stream.allowed_devices 는 기기 이름 목록이어야 합니다 (예: ["my-phone"])')
     slots = cfg.get("stream.timetable_slots", [])
     if not isinstance(slots, list) or not all(isinstance(v, str) for v in slots):
         errors.append('stream.timetable_slots 는 수업 이름 목록이어야 합니다 (예: ["자료구조"])')
@@ -859,8 +861,8 @@ def _validate_stream(cfg: Config, errors: list[str]) -> None:
     for key in ("stream.path", "stream.icecast.mount"):
         if not str(cfg.get(key, "")).startswith("/"):
             errors.append(f"{key} 는 '/' 로 시작해야 합니다 (현재: {cfg.get(key)!r})")
-    if str(cfg.get("stream.path", "")) in {"/", "/status", "/screen", "/login", "/logout"}:
-        errors.append("stream.path 는 '/', '/status', '/screen', '/login', '/logout' 이 될 수 없습니다(중계 페이지가 씁니다)")
+    if str(cfg.get("stream.path", "")) in {"/", "/status", "/screen", "/alarm", "/logout"}:
+        errors.append("stream.path 는 '/', '/status', '/screen', '/alarm', '/logout' 이 될 수 없습니다(중계 페이지가 씁니다)")
     token = str(cfg.get("stream.token", ""))
     if token and len(token) < 12:
         errors.append("stream.token 이 12자보다 짧습니다. 비우면 송출마다 무작위로 만듭니다.")
@@ -1172,6 +1174,12 @@ def warnings_for(cfg: Config) -> list[str]:
         notes.append(
             "stream.issue.require_private_repo = false 이고 include_token = true 입니다. "
             "public 저장소면 송출 링크와 토큰이 그대로 공개됩니다."
+        )
+    if (cfg.get("stream.auth") == "login" and cfg.get("stream.server") == "builtin"
+            and cfg.get("stream.tailscale.enabled") and cfg.get("stream.tailscale.mode") == "funnel"):
+        notes.append(
+            'stream.tailscale.mode = "funnel" 이지만 auth = "login" 이라 "serve"(tailnet 안에서만)로 엽니다. '
+            "기기 확인은 Tailscale 안에서만 됩니다."
         )
     if cfg.get("github.delete_local_after_upload"):
         notes.append("업로드 후 로컬 원본을 삭제하도록 설정돼 있습니다. 업로드 실패 시 복구할 수 없습니다.")

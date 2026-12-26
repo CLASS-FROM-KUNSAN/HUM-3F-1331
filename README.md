@@ -167,8 +167,8 @@ python -m syncnote audio tools                 # 무엇이 깔려 있고 무엇�
 
 #### 실시간 송출 — Tailscale 망 + 링크를 GitHub 이슈로
 
-PC 소리(또는 마이크)와, 켜 두면 화면을 실시간으로 내보내고 **학번·비밀번호로 로그인한 사람만**
-듣고 보게 합니다(이 PC 에 저장된 것과 같아야 함). 듣는 사람은 Tailscale 앱이 없어도 됩니다(송출 PC 의 `tailscale funnel`). 링크가 생길 때마다(시작, 기기 주소 변경) 저장소 이슈로
+PC 소리(또는 마이크)와, 켜 두면 화면을 실시간으로 내보내고 **기기 → 학번 → Windows 계정을
+모두 확인한 접속만** 듣고 보게 합니다(관리 서버와 같은 게이트, 접속·경보는 따로). 듣는 기기도 같은 Tailscale 망이어야 합니다. 링크가 생길 때마다(시작, 기기 주소 변경) 저장소 이슈로
 올라가고, 끝나면 이슈에 길이·청취 수를 남기고 닫습니다.
 
 ```bat
@@ -180,13 +180,13 @@ python -m syncnote stream link              REM Tailscale 상태와 링크 미�
 - 오디오 서버: 내장 HTTP 서버(설치 없음) 또는 **Icecast**(오픈소스 스트리밍 서버)
 - 화면: `--screen` 또는 `[stream.screen] enabled = true`. 녹화와 따로 돌아 녹화 중에도 됩니다.
 - 이슈: 링크에 비밀이 없어 public 저장소에도 올립니다.
-- 노출: `funnel`(기본, Tailscale 앱 없이) / `serve`(tailnet 전용 HTTPS) / `direct`
+- 노출: `serve`(기본, tailnet 전용 HTTPS) / `direct` / `funnel`(토큰 방식일 때만)
 - Tailscale 은 pip 패키지가 아니라 `scripts\setup.bat` 이 winget 으로 설치합니다(송출 PC 만).
 - **시간표가 최우선**: `stream schedule` 은 `[[recording.timetable]]` 수업마다 송출하고
   수업이 끝나는 시각에 끝냅니다. 그 전에는 어떤 조건으로도 멈추지 않습니다.
 - **멈추지 않고 롤백**: 멈춤 조건은 기본으로 전부 없음. 인코더가 죽거나 최대 송출
   시간에 닿으면 마지막으로 잘 돌던 상태로 되돌려 같은 링크로 이어 갑니다.
-- 로그인·토큰 방식, 이슈 제목·본문·라벨·담당자, 링크 변경 시 동작까지 `[stream]` 에서 전부 조정합니다.
+- 게이트·토큰 방식, 이슈 제목·본문·라벨·담당자, 링크 변경 시 동작까지 `[stream]` 에서 전부 조정합니다.
 - 이미 쓰고 있는 `tailscale serve/funnel` 포트는 건드리지 않습니다.
 
 자세한 내용은 [docs/STREAMING.md](docs/STREAMING.md).
@@ -306,9 +306,9 @@ src\syncnote\
     tailnet.py           Tailscale 상태, serve/funnel, 링크
     notify.py            링크 -> GitHub 이슈
     live.py              송출 세션
-    gate.py              로그인(학번·비밀번호)
+    gate.py              게이트(관리 서버와 같은 규칙, 따로 둔 상태)
     screen.py            화면 중계(녹화와 따로)
-    pages.py             로그인·재생 페이지
+    pages.py             게이트·재생 페이지
   transcribe\
     batch.py             정밀 전사 + 대기열
     realtime.py          실시간(임시) 전사

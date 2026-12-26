@@ -15,6 +15,9 @@
 단계 판단은 서버 세션이 합니다(화면을 고쳐도 문은 안 열림). 세션은 접속 IP 에 묶이고
 유휴 30분·절대 8시간에 끝납니다. IP·게이트마다 5번 틀리면 5분 잠금, 다시 잠길 때마다 두 배(최대 1시간).
 
+중계([STREAMING.md](STREAMING.md))도 같은 게이트를 쓰지만 접속·틀린 횟수·경보·잠금은 따로입니다. **여기를 잠가도 중계는 멈추지 않습니다.**
+`checks.py`·`gate.py`·`alarm.py` 를 고치면 중계에도 적용됩니다.
+
 ## API (gate.js 계약)
 
 `GET /api/gate` → `{server, step: device|student|pc|done, device:{ok,ip,name|reason}, student, pc_user}`

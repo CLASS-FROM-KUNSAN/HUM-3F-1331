@@ -9,10 +9,11 @@ mp3 / aac(ADTS) 는 프레임마다 동기 신호가 있어서, 청취자가 중
 두고, 큐가 가득 차면(=client_buffer_kb 만큼 밀리면) 그 청취자만
 끊습니다. 송출은 계속됩니다.
 
-로그인 방식(auth = "login", 기본): 학번·비밀번호로 들어온 사람만. 주소에는 아무 비밀도 없습니다.
+로그인 방식(auth = "login", 기본): 게이트를 모두 지난 접속만(gate.py). 주소에는 아무 비밀도 없습니다.
 
-  GET  /                 로그인 화면 또는 재생 페이지
-  POST /login /logout    들어가기 · 나가기(gate.py)
+  GET  /                 게이트 화면 또는 재생 페이지
+  POST /gate/<단계>      student · pc · totp
+  POST /alarm /logout    경보 끄기(인증 앱) · 나가기
   GET  /live             오디오 스트림
   GET  /screen           화면(screen.py, 켰을 때만)
   GET  /status           JSON 상태
@@ -34,7 +35,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from ..logging_setup import get as get_logger
 from . import pages
-from .gate import SESSION_SEC
+from .gate import SESSION_SEC, STEPS
 
 log = get_logger("stream.hub")
 
@@ -42,6 +43,7 @@ CONTENT_TYPES = {"mp3": "audio/mpeg", "aac": "audio/aac"}
 CHUNK = 4096
 COOKIE = "syncnote_stream"
 MAX_BODY = 4096
+RECHECK = 5.0                     # 듣거나 보는 중에도 이 간격으로 접속을 다시 확인
 
 
 @dataclass
@@ -182,8 +184,14 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                     return v
             return ""
 
-        def _html(self, body: bytes, code: int = 200) -> None:
+        def _set_cookie(self, ticket: str, age: int = SESSION_SEC) -> None:
+            self.send_header("Set-Cookie", f"{cookie}={ticket}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}"
+                             + ("; Secure" if https else ""))
+
+        def _html(self, body: bytes, code: int = 200, ticket: str = "") -> None:
             self.send_response(code)
+            if ticket:
+                self._set_cookie(ticket)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
@@ -194,11 +202,10 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
             self.end_headers()
             self.wfile.write(body)
 
-        def _home(self, ticket: str | None = None, *, age: int = 0) -> None:
+        def _home(self, ticket: str = "", *, forget: bool = False) -> None:
             self.send_response(303)
-            if ticket is not None:
-                self.send_header("Set-Cookie", f"{cookie}={ticket}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}"
-                                 + ("; Secure" if https else ""))
+            if ticket or forget:
+                self._set_cookie(ticket, 0 if forget else SESSION_SEC)
             self.send_header("Location", "/")
             self.send_header("Content-Length", "0")
             self.end_headers()
@@ -213,7 +220,7 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
 
         def do_POST(self):  # noqa: N802 - http.server 의 이름
             size = self.headers.get("Content-Length") or ""
-            if gate is None or self.path not in ("/login", "/logout"):
+            if gate is None or self.path not in ("/alarm", "/logout", *(f"/gate/{x}" for x in STEPS)):
                 self._deny(404, "없는 경로입니다.")
             elif not size.isdecimal() or int(size) > MAX_BODY:
                 self._deny(413, "요청이 너무 큽니다.")
@@ -221,23 +228,35 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self._deny(403, "다른 사이트에서 보낸 요청입니다.")
             else:
                 form = parse_qs(self.rfile.read(int(size)).decode("utf-8", "replace"), keep_blank_values=True)
+                name, secret = form.get("name", [""])[0], form.get("secret", [""])[0]
+                mine, who = self._ticket(), self._who()
                 if self.path == "/logout":
-                    gate.logout(self._ticket())
-                    self._home("")
-                    return
-                ticket, why = gate.login(self._who(), form.get("sid", [""])[0], form.get("pw", [""])[0])
-                if ticket:
-                    self._home(ticket, age=SESSION_SEC)
+                    gate.logout(mine, who)
+                    self._home(forget=True)
+                elif self.path == "/alarm":
+                    why = gate.clear_alarm(mine, who, secret)
+                    if why:
+                        self._front(gate.look(mine, who), why, 401)
+                    else:
+                        self._home()
                 else:
-                    self._html(pages.login(title, why), 401)
+                    v = gate.submit(self.path.rpartition("/")[2], mine, who, name, secret)
+                    if v.error:
+                        self._front(v, code=401)
+                    else:                          # 새로고침해도 다시 보내지 않게
+                        self._home(v.ticket)
+
+        def _front(self, v, error: str = "", code: int = 200) -> None:
+            page = (pages.watch(title, stream_path, screen=screen is not None, alarm=v.alarm, error=error)
+                    if v.step == "done" else pages.gate(title, v))
+            self._html(page, code, v.ticket)
 
         def _gated(self, path: str) -> None:
-            inside = gate.ok(self._ticket())
             if path == "/":
-                self._html(pages.watch(title, stream_path, screen=screen is not None) if inside else pages.login(title))
+                self._front(gate.look(self._ticket(), self._who()))
             elif path not in (stream_path, "/status", "/screen"):
                 self._deny(404, "없는 경로입니다.")
-            elif not inside:
+            elif not gate.ok(self._ticket(), self._who()):
                 self._deny(401, "로그인이 필요합니다. 이 주소의 첫 화면에서 들어가세요.")
             elif path == stream_path:
                 self._stream()
@@ -245,6 +264,22 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self._screen()
             else:
                 self._status()
+
+        def _watching(self):
+            """부르면 듣거나 보는 것을 이어도 되는지. 나가기는 바로, 기기·경보는 RECHECK 마다 확인."""
+            ticket, who = self._ticket(), self._who()
+            last = [time.monotonic()]
+
+            def still() -> bool:
+                if gate is None:
+                    return True
+                if not gate.keeper.has(ticket):
+                    return False
+                if time.monotonic() - last[0] < RECHECK:
+                    return True
+                last[0] = time.monotonic()
+                return gate.still(ticket, who)
+            return still
 
         def _status(self) -> None:
             info = {"listeners": hub.count, "bytes": hub.bytes_in, "codec": codec}
@@ -266,7 +301,7 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self._deny(503, "보는 사람이 가득 찼거나 송출이 끝났습니다.")
                 return
             log.info("화면 보기 시작: %s (현재 %d명)", self._who(), screen.viewers)
-            ticket, seen = self._ticket(), 0
+            still, seen = self._watching(), 0
             try:
                 self.send_response(200)
                 self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
@@ -275,7 +310,7 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self.send_header("Connection", "close")
                 self.end_headers()
                 self.wfile.write(b"--frame\r\n")
-                while gate.ok(ticket) and (got := screen.next(seen)) is not None:
+                while still() and (got := screen.next(seen)) is not None:
                     seen, frame = got
                     if frame:                      # 경계를 바로 뒤에 붙여야 크롬이 이 그림을 곧바로 그림
                         self.wfile.write(b"Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame)
@@ -311,7 +346,7 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
 
         def _stream(self) -> None:
             who = f"{self._who()} {self.headers.get('Tailscale-User-Login', '')}".strip()
-            ticket = self._ticket()
+            still = self._watching()
             lst = hub.join(who)
             if lst is None:
                 self._deny(503, "청취자 수가 가득 찼거나 송출이 끝났습니다.")
@@ -324,8 +359,8 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self.end_headers()
                 while True:
                     chunk = lst.q.get()
-                    if chunk is None or (gate is not None and not gate.ok(ticket)):
-                        break                      # 송출 끝 · 나가기를 누름 · 기한 지남
+                    if chunk is None or not still():
+                        break                      # 송출 끝 · 나가기 · 기기가 빠짐 · 경보
                     self.wfile.write(chunk)
             except OSError:                        # 끊김 · 30초 동안 받지 않음
                 pass

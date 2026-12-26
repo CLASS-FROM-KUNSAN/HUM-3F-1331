@@ -2831,6 +2831,7 @@ def _stream_settings(cfg, args):
         s.ts_enabled = False
     if getattr(args, "no_issue", False):
         s.issue.enabled = False
+    live.narrow(s)
     return s
 
 
@@ -2854,13 +2855,24 @@ def _stream_notifier(cfg, layout, s, *, dry_run: bool):
                                 dry_run=dry_run, login=s.login)
 
 
+def _stream_alarm(cfg):
+    """중계 경보를 관리 서버와 같은 비공개 알림으로. 실패해도 중계와 경보는 그대로."""
+    def tell(why: str) -> None:
+        try:
+            _admin_notifier(cfg)("alarm", f"중계(stream): {why}. 듣는 접속은 모두 인증 앱 코드까지 확인합니다.")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("중계 경보를 알리지 못했습니다: %s", type(exc).__name__)
+    return tell
+
+
 def cmd_stream_start(args) -> int:
     from .stream import capture, live, tailnet
 
     cfg, layout = _load(args)
     s = _stream_settings(cfg, args)
     session = live.Session(settings=s, label=args.label or "", machine=cfg.machine_label,
-                           dry_run=args.dry_run, slots=live.timetable(cfg, s))
+                           dry_run=args.dry_run, slots=live.timetable(cfg, s),
+                           state=layout.state, on_alarm=_stream_alarm(cfg))
     try:
         live.check(s)
         notifier = _stream_notifier(cfg, layout, s, dry_run=args.dry_run)
@@ -2899,7 +2911,8 @@ def cmd_stream_schedule(args) -> int:
         if not sched.wait_until(nxt.start):
             return 0
         session = live.Session(settings=s, label=nxt.name, machine=cfg.machine_label,
-                               dry_run=args.dry_run, until=nxt.end, slots=slots)
+                               dry_run=args.dry_run, until=nxt.end, slots=slots,
+                               state=layout.state, on_alarm=_stream_alarm(cfg))
         try:
             code = session.run(_stream_notifier(cfg, layout, s, dry_run=args.dry_run))
         except (live.StreamError, tailnet.TailscaleError, capture.CaptureError) as exc:
@@ -2938,7 +2951,7 @@ def cmd_stream_link(args) -> int:
     if s.login:
         saved = gate.ready()
         ok = ok and saved
-        print(f"  확인       : {'[O] 이 PC 에 저장된 학번·비밀번호로 로그인' if saved else '[X] ' + gate.NOT_READY}")
+        print(f"  확인       : {'[O] 기기 → 학번 → Windows 계정 (관리 서버와 같은 게이트, 접속은 따로)' if saved else '[X] ' + gate.NOT_READY}")
     print(f"  화면       : {f'켜짐 ({s.screen.fps}fps, 보는 사람이 있을 때만)' if s.screen.enabled else '꺼짐 ([stream.screen] enabled 또는 --screen)'}")
     try:
         live.check(s)
@@ -2971,6 +2984,7 @@ def cmd_stream_cleanup(args) -> int:
 
     cfg, _ = _load(args)
     s = live.settings_from(cfg)
+    live.narrow(s)
     if s.ts_mode == "direct":
         print("direct 모드는 정리할 tailscale serve 가 없습니다.")
         return 0
@@ -3400,8 +3414,8 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--bitrate", type=int, help="kbps")
         p.add_argument("--port", type=int, help="내장 서버 포트")
         p.add_argument("--mode", choices=["direct", "serve", "funnel"],
-                       help="Tailscale 노출 방식 (기본 funnel: 앱이 없어도 열림)")
-        p.add_argument("--auth", choices=["login", "token"], help="학번·비밀번호 로그인(기본) 또는 링크의 토큰")
+                       help="Tailscale 노출 방식 (기본 serve. funnel 은 --auth token 일 때만)")
+        p.add_argument("--auth", choices=["login", "token"], help="기기·학번·Windows 계정 게이트(기본) 또는 링크의 토큰")
         p.add_argument("--screen", action=argparse.BooleanOptionalAction, default=None,
                        help="화면도 중계 (녹화와 따로, 로그인한 사람만)")
         p.add_argument("--no-tailscale", action="store_true", help="127.0.0.1 에서만 (이슈 없음)")
