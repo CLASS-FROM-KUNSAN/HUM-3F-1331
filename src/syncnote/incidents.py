@@ -306,9 +306,6 @@ class RestTransport:
     def patch(self, path: str, payload: dict):
         return self.client._request("PATCH", self.api + path, timeout=30, json=payload)
 
-    def put(self, path: str, payload: dict):
-        return self.client._request("PUT", self.api + path, timeout=30, json=payload)
-
     def create(self, title: str, body: str, labels: list[str]) -> int:
         issue = self.client._request("POST", f"{self.base}/issues", timeout=30,
                                      json={"title": title, "body": body, "labels": labels}) or {}
@@ -347,9 +344,6 @@ class GhTransport:
 
     def patch(self, path: str, payload: dict):
         return self._api("PATCH", path.lstrip("/"), payload)
-
-    def put(self, path: str, payload: dict):
-        return self._api("PUT", path.lstrip("/"), payload)
 
     def _api(self, method: str, path: str, payload: dict | None = None):
         full = path if path.startswith(("repos/", "gists", "user", "orgs/")) else f"repos/{self.repo}/{path}"

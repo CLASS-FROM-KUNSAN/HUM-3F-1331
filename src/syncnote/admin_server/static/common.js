@@ -45,7 +45,7 @@ function askApproval(what){
       if(r.status===200){ok=true;showApproval(r.data.approved);d.close();return}
       if(r.status===401)say(`승인 키가 맞지 않습니다. ${r.data.left}번 더 틀리면 잠깁니다.`);
       else if(r.status===423)say(`여러 번 틀려 잠겼습니다. ${Math.ceil(r.data.retry_after/60)}분 뒤에 다시 시도하세요.`);
-      else if(r.status===503)say("서버 PC에 승인 키가 아직 없습니다. 서버가 저장소의 비공개 취약점 보고로 올리는 중이거나 실패했습니다(서버 PC 로그 확인).");
+      else if(r.status===503)say("서버 PC에 승인 키가 없습니다. 그 PC에서 python -m syncnote admin-server --new-key 를 실행하세요.");
       else say(failText(r));
       i.focus();
     };
