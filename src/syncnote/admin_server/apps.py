@@ -141,6 +141,14 @@ class AlfredRunner:
             return ag.alfred_argv("session-secret", repo=ctx.repo, **base)
         return ag.gh_workflow_argv(ctx.repo, _int(opts, "minutes", 1, 350, 2), opts.get("dry_run") is True)
 
+    def validate(self, action: str, opts: dict) -> None:
+        """실행하지 않고 작업·인자만 검사(승인을 묻기 전에 — 틀린 요청에 승인 코드를 쓰지 않게)."""
+        if action not in TITLES:
+            raise AppError(404, "unknown_action", "없는 작업입니다.")
+        if not isinstance(opts, dict):
+            raise AppError(400, "bad_value", "요청 형식이 올바르지 않습니다.")
+        self._argv(action, opts, self._context())
+
     def run(self, action: str, opts: dict, *, device: str = "", ip: str = "") -> None:
         if action not in TITLES:
             raise AppError(404, "unknown_action", "없는 작업입니다.")

@@ -19,11 +19,13 @@ from http.server import ThreadingHTTPServer
 from pathlib import Path
 
 from ..logging_setup import get as get_logger
-from . import channel, checks, link, web
+from . import channel, checks, console, link, web
 from .audit import Audit
-from .core import Core
+from .control import Control
+from .core import Core, make_conn_check
 from .gate import Gatekeeper
-from .report import ReportCode, forget_old_key
+from .guard import Integrity, Watcher
+from .report import ReportCode, ReportError, forget_old_key
 
 log = get_logger("admin_server")
 
@@ -111,23 +113,54 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     approval = ReportCode(owner, repo)
     if not approval.configured():
         log.warning("[github] owner/repo 가 비어 있어 승인 코드를 보낼 수 없습니다 — 위험한 작업은 막힙니다")
+    state = Layout(cfg.data_dir).state
+    control = Control(state)
+    gk = Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60)
+    holder: dict = {}
+
+    def alert(text: str) -> None:
+        try:
+            approval.alert(text)
+        except ReportError as exc:
+            log.warning("관리 서버 경보를 GitHub 에 올리지 못했습니다: %s", exc)
+
+    gk.on_global_lock = lambda gate: alert(f"전역 실패 상한에 닿아 `{gate}` 게이트를 잠갔습니다(10분). "
+                                            "여러 IP 에서 대입하고 있을 수 있습니다.")
     core_args = {
-        "label": label, "audit": audit, "approval": approval,
-        "gatekeeper": Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60),
+        "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
+        "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
+    if control.active() is not None:
+        log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 admin_web_guard.ps1 -Unlock 또는 remote-ops admin.unlock",
+                  control.active().get("reason"))
     if split:                                            # 이 프로세스는 망에 열리지 않음 — 웹 쪽이 염
         if channel.outdated():
             log.warning("%s", channel.OLD_WEB)
-        chan = channel.Channel(Core(**core_args).handle)
+        exe = channel.root() / ".python" / "python" / "python.exe"
+        core = Core(**core_args, conn_check=make_conn_check(node.ipv4, port, str(exe)))
+        chan = channel.Channel(core.handle)
         chan.start()
-        chan.publish(link_dir, host=node.ipv4, port=port, https=https)
+
+        def republish() -> None:
+            if control.active() is None:
+                chan.publish(link_dir, host=node.ipv4, port=port, https=https)
+        republish()
+        rotate = lambda: chan.rotate(link_dir)  # noqa: E731
         stop = chan.close
     else:
         log.warning("관리 서버의 웹과 본체가 같은 계정에서 돕니다. 나누려면 scripts\\admin_web_task.ps1 을 한 번 실행하세요")
         ctx = web.tls_context(str(cert_dir / "server.crt"), str(cert_dir / "server.key")) if https else None
-        srv = make_server(node.ipv4, port, ssl_ctx=ctx, **core_args)
+        core = Core(**core_args)
+        srv = web.make_http(node.ipv4, port, lambda req: vars(core.handle(req)), ctx)
         threading.Thread(target=srv.serve_forever, name="admin-server", daemon=True).start()
         stop = srv.shutdown
+        republish = rotate = lambda: None  # noqa: E731
+    watcher = Watcher(control=control, gatekeeper=gk, audit=audit, integrity=Integrity(state),
+                      lockdown=core.lockdown, rotate=rotate, republish=republish, alert=alert)
+    holder["watcher"] = watcher
+    watcher.start()
+    con = console.Console(core.console, state)
+    con.start()
     log.info("관리 서버를 열었습니다: %s", url)
     published_at, published_url = 0.0, ""
     try:
@@ -145,6 +178,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 log.warning("태일넷 IP 가 바뀌어(%s → %s) 관리 서버를 다시 엽니다", node.ipv4, now_ip)
                 return 0
     finally:
+        con.close()
         stop()
 
 
@@ -157,5 +191,10 @@ def main(argv: list[str] | None = None) -> int:
                                  description="Tailscale 망 안의 상시 관리 서버(3중 게이트)")
     ap.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올림")
     ap.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
+    ap.add_argument("--owner-token", action="store_true",
+                    help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
     args = ap.parse_args(argv)
+    if args.owner_token:
+        from ..paths import Layout
+        return console.owner_token_cli(Layout(load(lenient=True).data_dir).state)
     return run(load(lenient=True), publish_only=args.publish_only, dry_run=args.dry_run)

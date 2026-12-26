@@ -220,7 +220,7 @@ def test_full_gate_flow(srv, caplog):
     assert "default-src 'self'" in r.getheader("Content-Security-Policy")
     assert r.getheader("X-Frame-Options") == "DENY" and r.getheader("Cache-Control") == "no-store"
     assert c.req("GET", "/static/tokens.css").status == 200
-    assert c.req("GET", "/static/../server.py").status == 404
+    assert c.req("GET", "/static/../server.py").status == 400                 # 웹이 정규화에서 먼저 거절
 
     r = c.req("GET", "/api/gate")
     assert r.json["step"] == "student" and r.json["device"]["name"] == "my-phone"
@@ -389,11 +389,13 @@ class FakeApi:
         return self.status.get(kind, 200), head, getattr(self, kind)
 
 
-def approve(c, web):
-    """승인이 필요한 작업에 막힌 뒤 코드를 받아 넣음."""
-    assert run(c, "login").status == 403
+def approved(c, web, send):
+    """send() 가 403(승인 필요) → 코드를 받아 넣고 → 같은 요청을 다시 보낸 결과(승인은 그 작업 한 번에만)."""
+    r = send()
+    assert r.status == 403 and r.json["error"] == "approve", (r.status, r.json)
     assert c.req("POST", "/api/approve/request", {}).status == 200
     assert c.req("POST", "/api/approve", {"code": web.x["gh"].code}).status == 200
+    return send()
 
 
 TOML = """[general]
@@ -491,11 +493,14 @@ def test_risky_actions_need_a_code_from_the_private_report(web):
     c, gh = enter(web), web.x["gh"]
     assert c.req("POST", "/api/approve/request", {}).status == 409           # 막힌 작업이 없으면 보내지 않음
     for action, opts in (("login", {}), ("secret", {}), ("cloud", {"dry_run": False}), ("cloud", {}),
-                         ("cloud", {"dry_run": "true"}), ("upload", {}), ("nope", {})):
+                         ("cloud", {"dry_run": "true"}), ("upload", {})):
         assert run(c, action, **opts).status == 403, action
+    assert run(c, "nope").status == 404                                       # 틀린 요청은 승인을 묻기 전에 거절
     assert web.x["calls"] == [] and gh.calls == []
-    run(c, "secret")
-    r = c.req("POST", "/api/approve/request", {"what": "가짜 설명"})
+    r = run(c, "secret")
+    assert r.json["summary"] == "시크릿 업로드" and len(r.json["check"]) == 8
+    assert c.req("POST", "/api/approve/request", {"what": "가짜 설명"}).status == 400   # 모르는 키는 거절
+    r = c.req("POST", "/api/approve/request", {})
     code = gh.code
     assert r.status == 200 and r.json["url"].startswith("https://github.com/") and code not in json.dumps(r.json)
     assert gh.enabled and len(gh.items) == 1 and gh.items[0]["state"] == "draft"
@@ -511,10 +516,11 @@ def test_risky_actions_need_a_code_from_the_private_report(web):
     assert other.req("POST", "/api/approve", {"code": code}).status == 410    # 다른 세션 것으로는 안 됨
     assert c.req("POST", "/api/approve", {"code": code}).status == 200
     assert c.req("POST", "/api/approve", {"code": code}).status == 410        # 한 번뿐
-    assert run(c, "nope").status == 404
-    assert run(c, "cloud", dry_run=False, minutes=3).status == 202
+    assert run(c, "cloud", dry_run=False, minutes=3).status == 403            # 승인은 그 작업(시크릿) 하나에만
+    assert approved(c, web, lambda: run(c, "cloud", dry_run=False, minutes=3)).status == 202
     assert web.x["calls"][-1][-3:] == ["minutes=3", "-f", "dry_run=false"]
     settle(c)
+    assert run(c, "cloud", dry_run=False, minutes=3).status == 403            # 같은 작업도 한 번 쓰면 다시 승인
     assert code not in web.x["audit"].path.read_text(encoding="utf-8")
 
 
@@ -545,8 +551,9 @@ def test_owner_token_only_when_the_code_cannot_be_sent(web):
                                           "revoked": "revoked"}
     assert api.calls == ["/user", "/repos/o/r"] and web.x["revoked"] == [TOKEN]           # 인증에 쓴 토큰은 자동 폐기
     assert c2.req("POST", "/api/approve/token", {"token": TOKEN}).status == 409          # 한 번뿐
-    assert run(c2, "cloud", dry_run=False).status == 202
-    settle(c2)
+    assert run(c2, "cloud", dry_run=False).status == 403                                 # 승인은 막혔던 작업(시크릿)에만
+    assert run(c2, "secret").json["error"] == "no_session"                               # 승인 통과 → 작업 자체의 검사
+    assert run(c2, "secret").status == 403                                               # 한 번 썼으면 다시 승인
     everything = web.x["audit"].path.read_text(encoding="utf-8") + str(web.x["gk"]._sessions) + str(vars(web.x["runner"]))
     assert TOKEN not in everything and "owner 확인" in everything
 
@@ -764,10 +771,9 @@ def test_polling_does_not_keep_session_alive():
 
 def test_secret_needs_verified_and_unchanged_session(web):
     c = enter(web)
-    approve(c, web)
     assert run(c, "verify").json["error"] == "no_session"
     web.x["session"].write_text("{}", encoding="utf-8")
-    assert run(c, "secret").json["error"] == "not_verified"
+    assert approved(c, web, lambda: run(c, "secret")).json["error"] == "not_verified"
     assert run(c, "verify", expect_account="attacker").status == 202
     assert "--require" in web.x["calls"][-1] and "attacker" not in web.x["calls"][-1]
     st = settle(c)
@@ -776,13 +782,12 @@ def test_secret_needs_verified_and_unchanged_session(web):
     assert "abc123" not in text and "someone" not in text         # 로그는 가려서 보냄
     web.x["session"].write_text('{"other": 1}', encoding="utf-8")                   # 다른 세션으로 바뀜 → 점검 무효
     assert not c.req("GET", "/api/alfred").json["verified"]
-    assert run(c, "secret").json["error"] == "not_verified"
+    assert approved(c, web, lambda: run(c, "secret")).json["error"] == "not_verified"
 
 
 def test_run_validates_one_at_a_time_and_stops(web):
     c = enter(web)
-    approve(c, web)
-    for bad in ("--state", "../../x", "a/b", "", 3, "x" * 60):
+    for bad in ("--state", "../../x", "a/b", "", 3, "x" * 60):          # 틀린 인자는 승인을 묻기 전에 400
         assert run(c, "login", profile=bad).status == 400, bad
     for bad in (0, 9999, "45", True):
         assert run(c, "login", wait=bad).status == 400, bad
@@ -799,15 +804,14 @@ def test_timetable_save_conflict_and_validation(web):
     assert [x["name"] for x in d["courses"]] == ["수학"]
     body = {"courses": d["courses"], "holidays": [{"day": "2026-12-28", "name": "쉼"}], "base": d["base"]}
     assert c.req("POST", "/api/timetable", body).status == 403
-    approve(c, web)
     evil = {**d["courses"][0], "name": 'x"\n[admin_server]\nenabled = false'}
     assert c.req("POST", "/api/timetable", {**body, "courses": [evil]}).status == 400
     for k, v in (("end", "08:00"), ("days", []), ("days", ["xyz"]), ("color", "red"), ("name", "")):
         assert c.req("POST", "/api/timetable", {**body, "courses": [{**d["courses"][0], k: v}]}).status == 400, k
-    r = c.req("POST", "/api/timetable", body)
+    r = approved(c, web, lambda: c.req("POST", "/api/timetable", body))
     assert r.status == 200 and r.json["holidays"] == [{"day": "2026-12-28", "name": "쉼"}]
     assert 'machine_label = "keep-me"' in web.x["cfg"].read_text(encoding="utf-8")
-    r = c.req("POST", "/api/timetable", body)                     # 옛 base 로 다시 → 덮어쓰지 않음
+    r = approved(c, web, lambda: c.req("POST", "/api/timetable", body))   # 옛 base 로 다시 → 덮어쓰지 않음
     assert r.status == 409 and r.json["error"] == "conflict"
 
 

@@ -24,7 +24,7 @@ function status(text,tone){const p=$("#status");p.textContent=text;p.dataset.ton
 let approvalEnd=0;
 function showApproval(sec){approvalEnd=Date.now()+(sec||0)*1000;tickApproval()}
 function tickApproval(){const k=Math.max(0,Math.round((approvalEnd-Date.now())/1000)),e=$("#approval");e.hidden=!k;
-  if(k)e.firstElementChild.textContent=`승인됨. ${Math.floor(k/60)}:${String(k%60).padStart(2,"0")} 동안 승인 코드를 다시 묻지 않습니다.`}
+  if(k)e.firstElementChild.textContent=`승인됨 — 승인한 작업 한 번만 실행됩니다(${Math.floor(k/60)}:${String(k%60).padStart(2,"0")} 안에). 다른 작업은 다시 승인합니다.`}
 setInterval(tickApproval,1000);
 
 /* 승인 코드 창. 열리면 서버가 GitHub 취약점 보고에 코드를 올림. 승인되면 true, 닫으면 false */
@@ -68,11 +68,16 @@ function askApproval(what){
       say("");i.value="";mode(false);again.disabled=go.disabled=i.disabled=true;
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
       const r=await call("/api/approve/request",{});again.disabled=false;
+      const chk=r.data&&r.data.check?` 확인값 ${r.data.check} — GitHub에 보이는 값과 같은지 보세요.`:"";
+      if(r.status===502&&r.data.console){             /* 권한 분리: 토큰은 웹으로 받지 않음 → 서버 PC 콘솔 */
+        box.hidden=true;link.hidden=true;make.hidden=true;
+        note("bad",`${failText(r)} 서버 PC에서 python -m syncnote admin-server --owner-token 을 실행해 이 작업을 승인하세요.${chk}`);
+        go.textContent="서버 PC에서 승인했습니다. 계속";go.disabled=false;ok=true;go.focus();return}
       if(r.status===502&&r.data.token){
         mode(true);note("bad",`${failText(r)} 대신 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 넣은 토큰은 확인한 뒤 바로 폐기하며 되돌릴 수 없습니다. 다른 곳에서 쓰는 토큰 말고 새로 만들어 넣으세요.`);
         go.disabled=i.disabled=false;i.focus();return}
       if(r.status!==200){note("bad",r.status===423?locked(r):failText(r));return}
-      note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.`);
+      note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.${chk}`);
       link.href=r.data.url;link.hidden=false;go.disabled=i.disabled=false;i.focus();
     };
     const send=async()=>{

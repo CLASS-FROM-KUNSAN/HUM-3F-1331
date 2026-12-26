@@ -94,11 +94,17 @@ def _int(v, lo: int, hi: int, default: int) -> int:
 # 분류: read(언제나 안전) · sync(어긋나면 아무것도 안 바꾸고 실패) · safe(되돌리거나 백업됨) ·
 # destructive(작업을 잃을 수 있음 — 설정·confirm·녹화 아님일 때만).
 READ, SYNC, SAFE, DESTRUCTIVE = "read", "sync", "safe", "destructive"
+# 관리 서버 통제(git 아님): 웹을 거치지 않고 잠금·해제·세션 끊기·열쇠 교체·재설치 예약(docs/ADMIN_COMPROMISE.md 4.2).
+# 파일 깃발만 남기고 실제 일은 관리 서버 본체가 함. 녹화 중에도 됨(잠금은 미룰 수 없음).
+ADMIN = "admin"
+ADMIN_OPS = ("admin.lockdown", "admin.unlock", "admin.revoke_sessions", "admin.rotate", "admin.reinstall_web")
 
 
 def _build(op: str, step: dict, repo: Path) -> list[str]:
     """step → git 인자 목록(앞의 'git -C <repo>' 는 뺀 것). 검증 실패면 RemoteOpsError."""
     g = step.get
+    if op in ADMIN_OPS:
+        return []                                       # git 이 아님 — execute 가 admin_server.control 로
     if op == "status":
         return ["status", "--porcelain=v2", "--branch"]
     if op == "log":
@@ -170,6 +176,7 @@ OP_CLASS = {
     "stash-apply": SAFE, "stash-pop": SAFE, "branch-create": SAFE,
     "reset-hard": DESTRUCTIVE, "clean": DESTRUCTIVE, "checkout-file": DESTRUCTIVE,
     "branch-delete-force": DESTRUCTIVE,
+    **dict.fromkeys(ADMIN_OPS, ADMIN),
 }
 ALLOWED_OPS = tuple(OP_CLASS)
 
@@ -311,7 +318,7 @@ def _git(repo: Path, args: list[str], timeout: float = 300) -> tuple[int, str]:
 
 
 def execute(plan: dict, repo: Path, *, allow_destructive: bool, recording: bool,
-            dry_run: bool = False) -> RunResult:
+            dry_run: bool = False, admin_state: Path | None = None) -> RunResult:
     """계획을 실행합니다. validate 를 통과한 계획만 넘기세요. 예외를 던지지 않음."""
     res = RunResult(plan_id=str(plan.get("id", "")), seq=int(plan.get("seq", -1)))
     stop_on_error = plan.get("stop_on_error", True)
@@ -330,6 +337,22 @@ def execute(plan: dict, repo: Path, *, allow_destructive: bool, recording: bool,
             if recording:
                 res.steps.append(StepResult(op, klass, "skipped", note="녹화 중이라 건너뜀"))
                 continue
+        if klass == ADMIN:
+            if dry_run:
+                res.steps.append(StepResult(op, klass, "ok", note="(dry-run) 관리 서버 " + op))
+                continue
+            if admin_state is None:
+                res.steps.append(StepResult(op, klass, "failed", note="관리 서버 상태 폴더를 모름"))
+                stopped = stopped or stop_on_error
+                continue
+            from .admin_server import control as _control
+            try:
+                note = _control.apply_op(op, admin_state, note=str(plan.get("reason", ""))[:200])
+                res.steps.append(StepResult(op, klass, "ok", 0, note))
+            except (OSError, ValueError) as exc:
+                res.steps.append(StepResult(op, klass, "failed", note=str(exc)))
+                stopped = stopped or stop_on_error
+            continue
         try:
             argv = _build(op, step, repo)
         except RemoteOpsError as exc:
@@ -533,7 +556,7 @@ def poll_once(cfg, layout, *, dry_run: bool = False, source=None, secret: Any = 
             log.warning("remote-ops 계획 실행: #%s seq %s (%s)", cand.issue, cand.plan.get("seq"),
                         _redact(str(cand.plan.get("reason", ""))))
             res = execute(cand.plan, repo, allow_destructive=allow_dest, recording=recording,
-                          dry_run=dry_run)
+                          dry_run=dry_run, admin_state=layout.state)
             if not dry_run:
                 state.last_seq = max(state.last_seq, res.seq)
                 state.done_ids.append(res.plan_id)

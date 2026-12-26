@@ -51,7 +51,7 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
 게이트를 통과한 세션도 믿지 않습니다. 비밀번호 없는 계정을 허용하므로 ③ 은 사용자명만 알면 열리는 문입니다.
 
 - **요청마다** 기기(Tailscale 목록)와 단계를 다시 확인. 기기가 목록에서 빠지면 처음부터.
-- **승인 코드**: 로그인·시크릿 업로드·실제 업로드·시간표 저장 앞에서 8자리 일회용 코드를 물음. 승인은 그 세션에서 5분.
+- **승인 코드**: 로그인·시크릿 업로드·실제 업로드·시간표 저장 앞에서 8자리 일회용 코드를 물음. 승인은 **그 작업(내용까지) 한 번**에만 쓰이고 10분 안에 다시 보내야 함 — 다른 작업은 다시 승인.
   - 요청할 때마다 새로 만들어 `[github] owner/repo` 의 **비공개 보안 권고**(취약점 보고)에 올림. 저장소 관리자·보안
     관리자·그 권고에 초대된 사람만 볼 수 있음. 하려는 작업·기기·시각도 같이 적힘.
   - 10분, 한 번. 5번 틀리면 무효. 서버 PC 에는 저장하지 않음. 쓰고 나면 권고에서 지움.
@@ -60,7 +60,7 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
   - 필요한 것: 공개 저장소, 관리자 계정의 토큰(classic `repo`, 또는 fine-grained 의 Repository security advisories
     쓰기 + Administration 쓰기). GitHub 에 닿지 않으면 위 작업들은 **막힌 채** 있음.
   - **코드를 못 올리면**(취약점 보고를 켤 수 없음·토큰 권한 부족 등) 저장소 소유자의 GitHub classic 토큰(`repo` +
-    `workflow`)을 물음. `/user` 와 `/repos/<owner>/<repo>` 두 답을 숫자 ID·역할·권한으로 맞춰 보고, 맞으면 같은 5분 승인.
+    `workflow`)을 물음. `/user` 와 `/repos/<owner>/<repo>` 두 답을 숫자 ID·역할·권한으로 맞춰 보고, 맞으면 그 작업 하나를 승인. 권한 분리를 설치했으면 웹으로는 받지 않고 서버 PC 의 `admin-server --owner-token` 으로만.
     조직 저장소는 저장소 관리자인지 봄. 토큰은 저장·기록하지 않음. 서버 PC 에 저장된 토큰과 fine-grained 토큰은 받지 않음.
   - **자동 폐기**: 확인이 끝나면 그 토큰을 GitHub 자격 증명 폐기 API(`POST /credentials/revoke`, 인증 없음 · 시간당 60번)로
     바로 폐기하고, `/user` 가 401 을 주는지 몇 번 물어 확인함(폐기는 되돌릴 수 없고 GitHub 가 주인에게 알림을 보냄).
@@ -104,7 +104,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_task.ps1 -
 - `web.py` 가 바뀌면 자동 업데이트로는 따라가지 않음(관리자 폴더). 로그에 안내가 나오면 다시 실행.
 
 **웹 쪽이 뚫리면**: keyring·config·데이터 폴더는 못 읽고 작업도 직접 못 돌림. 하지만 그동안 지나가는 비밀번호·쿠키·
-승인 코드·토큰은 볼 수 있고, 접속 IP 를 속이거나 **이미 통과한 세션으로** 요청할 수 있음(승인 5분 안이면 위험한 작업도).
+승인 코드·토큰은 볼 수 있고, 접속 IP 를 속이거나 **이미 통과한 세션으로** 요청할 수 있음 — 접속 IP 는 이제 본체가 Windows 연결표로 확인하고, 승인은 작업 하나에만 묶여 끼워 넣기가 막힘(ADMIN_COMPROMISE.md).
 의심되면 서버를 끄고 eClass·Windows 비밀번호와 토큰을 바꾸세요.
 
 **막지 못하는 것**: 서버 PC 에서 같은 Windows 사용자로 코드를 돌릴 수 있는 침입자. keyring 의 eClass 비밀번호·GitHub
@@ -118,4 +118,4 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_task.ps1 -
 · `GET·POST /api/timetable`(저장은 읽을 때 받은 `base` 를 같이 보냄, 그사이 바뀌었으면 409 `conflict`)
 · `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/approve/token {token}`(코드를 못 올렸을 때만) · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.
 
-웹 쪽이 뚫렸다고 가정한 보강 구상(아직 구현 안 함): [ADMIN_COMPROMISE.md](ADMIN_COMPROMISE.md)
+웹 쪽이 뚫렸다고 가정한 보강(정규화·연결표 확인·전역 상한·작업 하나 승인·잠금·`admin_web_guard.ps1`·remote-ops `admin.*`): [ADMIN_COMPROMISE.md](ADMIN_COMPROMISE.md)

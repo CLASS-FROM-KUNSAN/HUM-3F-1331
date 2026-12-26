@@ -1,4 +1,14 @@
-# 웹 쪽이 뚫렸을 때 통제권 유지 — 구상 (아직 구현 안 함)
+# 웹 쪽이 뚫렸을 때 통제권 유지
+
+> **구현됨(1~6단계).** 코드 위치: 정규화 `web.normalize_target/normalize_cookie/json_depth_ok`(웹·본체 공용),
+> `core._normalize`·`core.make_conn_check`, 연결표 `tcptable.py`, 전역 상한 `gate.GLOBAL_CAP`, 작업 하나 승인
+> `core.digest_of`·`gate.consume`, 콘솔 `console.py`(`admin-server --owner-token`), 잠금·깃발 `control.py`,
+> 감시·무결성 `guard.py`, 스크립트 `scripts/admin_web_guard.ps1`, remote-ops `admin.*`. 시험: `tests/test_admin_guard.py`.
+> 권한 분리를 실제 Windows 에 설치해(`admin_web_task.ps1`) 돌려 본 적은 아직 없다 — 연결표 확인은 이 PC 의 태일넷
+> IP 에서 한 프로세스로 실측했다(정상 연결 통과, 꾸민 IP → 잠금).
+
+아래는 설계 근거다. 구현에서 정한 값: 전역 상한 학번·PC 계정 10분에 20번, 승인 10번 · 승인은 그 작업 한 번,
+10분 안에 다시 보내야 함 · 감시 5초마다, 무결성 15분마다.
 
 전제: 권한 분리(`web.py` = LOCAL SERVICE, `core.py` = 사용자 계정, `channel.py` 통로)를 설치한 뒤,
 **`web.py` 프로세스를 공격자가 완전히 장악**했다. 공격자는 그 프로세스에서 임의 코드를 돌리고, 통로 열쇠

@@ -1,20 +1,30 @@
 """관리 서버의 본체 — 권한 판단. 게이트·세션·승인이 여기 있고, 비밀을 쓰는 일은 여기서 허락한 뒤에만 합니다.
 
-네트워크에 직접 열리지 않습니다. 웹 쪽(web.py)이 넘긴 요청을 믿지 않고 형식부터 다시 봅니다.
+네트워크에 직접 열리지 않습니다. **웹 쪽(web.py)의 말은 증거로만 받습니다**(docs/ADMIN_COMPROMISE.md):
+
+1. 정규화 — 웹과 같은 함수(web.normalize_*)로 다시 봄. 정상 웹이 만들 수 없는 모양이면 확실한 침해 신호 → 잠금.
+2. 접속 확인 — 분리 모드에서는 '이 요청은 100.x:p 에서 왔다' 를 Windows 연결표로 확인(conn_check).
+3. 승인은 작업 하나 — 승인 코드는 그 작업 내용(digest)에만 묶이고 한 번 쓰면 끝.
+4. 잠금 — control 의 lockdown 이 있으면 아무 일도 하지 않음(재부팅해도 남음). 풀기는 웹을 거치지 않는 길로만.
+
 **모든 주소는 RULES 에 있어야 열립니다.** 새 주소를 만들고 적지 않으면 404 입니다(기본 거부).
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
+import threading
+import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from ..logging_setup import get as get_logger
-from . import apps, checks, owner_token
+from . import apps, checks, owner_token, tcptable, web
 from .audit import Audit
+from .control import Control
 from .gate import Gatekeeper
 from .report import ReportCode, ReportError
 from .web import MAX_BODY as MAX_BODY_TIMETABLE
@@ -35,7 +45,7 @@ MAX_BODY = 4096
 OPEN = 0          # 누구나(비밀 없음)
 GATE = 1          # 게이트를 지나는 중(기기 확인은 그 안에서)
 DONE = 2          # 세 게이트를 모두 통과한 세션
-APPROVED = 3      # DONE + 5분 안의 승인
+APPROVED = 3      # DONE + 이 작업에 대한 승인
 BY_ACTION = 4     # DONE, 그리고 작업에 따라 APPROVED(apps.needs_approval)
 
 RULES: dict[tuple[str, str], int] = {
@@ -50,8 +60,20 @@ RULES: dict[tuple[str, str], int] = {
     ("POST", "/api/alfred/run"): BY_ACTION,
     ("POST", "/api/timetable"): APPROVED,
 }
+# 분리 모드에서는 소유자 토큰을 웹으로 받지 않음(서버 PC 콘솔에서만) — 장악한 웹이 폐기 전에 먼저 쓰지 못하게
+SPLIT_CLOSED = {("POST", "/api/approve/token")}
 API_GET = tuple(p for (m, p), r in RULES.items() if m == "GET" and p.startswith("/api/") and r >= DONE)
 API_POST = tuple(p for (m, p), r in RULES.items() if m == "POST" and r >= DONE)
+
+# 주소별 본문 키(이것 말고는 거부 — 낮은 확신: 화면 버그일 수도 있어 잠그지는 않음)
+SCHEMA: dict[str, frozenset[str]] = {
+    "/api/gate/student": frozenset({"id", "password"}), "/api/gate/pc": frozenset({"user", "password"}),
+    "/api/gate/logout": frozenset(), "/api/approve/request": frozenset(), "/api/approve": frozenset({"code"}),
+    "/api/approve/token": frozenset({"token"}), "/api/alfred/run": frozenset({"action", "opts"}),
+    "/api/alfred/stop": frozenset(), "/api/sessions/revoke": frozenset(),
+    "/api/timetable": frozenset({"courses", "holidays", "base"}),
+}
+_REQUIRED = ("method", "target", "ip", "cookie", "body")
 
 
 @dataclass(frozen=True)
@@ -63,6 +85,9 @@ class Reply:
     location: str = ""
 
 
+ConnCheck = Callable[[dict, "int | None"], "str | None"]
+
+
 class Core:
     def __init__(self, *, label: str, gatekeeper: Gatekeeper,
                  device_check: Callable[[str, bool], checks.DeviceResult],
@@ -71,7 +96,9 @@ class Core:
                  alfred: apps.AlfredRunner | None = None, timetable: apps.TimetableStore | None = None,
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
-                 audit: Audit | None = None) -> None:
+                 audit: Audit | None = None, control: Control | None = None, split: bool = False,
+                 conn_check: ConnCheck | None = None,
+                 on_lockdown: Callable[[str, str], None] | None = None) -> None:
         self.label, self.gatekeeper, self.device_check = label, gatekeeper, device_check
         self.student_check, self.pc_check = student_check, pc_check
         self.token_check, self.token_revoke = token_check, token_revoke
@@ -79,16 +106,39 @@ class Core:
         self.alfred = alfred or apps.AlfredRunner(audit=self.audit.add)
         self.timetable = timetable or apps.TimetableStore()
         self.approval = approval or ReportCode("", "")
+        self.control = control or Control(None)
+        self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
 
-    def handle(self, req: dict) -> Reply:
-        """웹 쪽이 넘긴 요청 하나. 형식이 틀리면 400."""
-        method, target, ip, cookie, body = (req.get(k) for k in ("method", "target", "ip", "cookie", "body"))
-        if method not in ("GET", "POST") or not all(isinstance(v, str) for v in (target, ip, cookie, body)):
-            return _json(400, {"error": "bad_request"})
-        try:
-            url = urlsplit(target)
-        except ValueError:
-            return _json(400, {"error": "bad_request"})
+    # -- 잠금 ---------------------------------------------------------------
+    def lockdown(self, reason: str, detail: str = "") -> None:
+        """확실한 침해 신호. 모든 세션을 끊고 잠금을 남기고(재부팅해도 유지) 경보는 따로(on_lockdown)."""
+        if not self.control.engage(reason, detail):
+            return
+        n = self.gatekeeper.revoke_all()
+        log.error("관리 서버를 잠갔습니다: %s %s (세션 %d개 끊음)", reason, detail[:200], n)
+        self.audit.add("잠금", ok=False, detail=reason)
+        if self.on_lockdown is not None:
+            threading.Thread(target=self.on_lockdown, args=(reason, detail), name="admin-lockdown",
+                             daemon=True).start()
+
+    # -- 요청 하나 ------------------------------------------------------------
+    def handle(self, req: dict, peer_pid: int | None = None) -> Reply:
+        """웹 쪽이 넘긴 요청 하나. peer_pid 는 통로가 Windows 연결표로 알아낸 웹 프로세스(웹이 말한 값 아님)."""
+        if self.control.active() is not None:
+            return _locked(req.get("target") if isinstance(req, dict) else "")
+        why = _normalize(req, split=self.split)
+        if why:
+            self.lockdown(why, _brief(req))
+            return _locked("")
+        if self.conn_check is not None:
+            why = self.conn_check(req, peer_pid)
+            if why:
+                self.lockdown(why, _brief(req))
+                return _locked("")
+        method, target, ip, cookie, body = (req[k] for k in _REQUIRED)
+        url = urlsplit(target)
+        if self.split and (method, url.path) in SPLIT_CLOSED:
+            return Reply(404, b"not found", _TEXT)
         rule = RULES.get((method, url.path))
         if rule is None:
             return Reply(404, b"not found", _TEXT)
@@ -102,9 +152,106 @@ class Core:
                 return call.gate_state()
             return call.get(url.path, dict(parse_qsl(url.query, keep_blank_values=True)))
         data = _parse(body, MAX_BODY_TIMETABLE if url.path == "/api/timetable" else MAX_BODY)
-        if data is None:
+        if data is None or not set(data) <= SCHEMA.get(url.path, frozenset()):
             return _json(400, {"error": "bad_request"})
         return call.gate(url.path, data) if rule == GATE else call.post(url.path, data, rule)
+
+    # -- 서버 PC 콘솔(소유자 토큰) — 웹을 거치지 않음 ---------------------------
+    def console(self, req: dict) -> dict:
+        """console.py 가 넘긴 명령. pending: 승인을 기다리는 세션 · owner_token: 그 세션의 작업을 토큰으로 승인."""
+        gk, audit, approval = self.gatekeeper, self.audit, self.approval
+        op = req.get("op") if isinstance(req, dict) else None
+        if op == "pending":
+            return {"ok": True, "pending": [{"id": s.sid[:8], "device": s.device_name, "ip": s.ip,
+                                            "wants": s.wants, "check": s.wants_digest[:8]} for s in gk.pending()]}
+        if op != "owner_token":
+            return {"ok": False, "message": "모르는 명령"}
+        s = gk.find(str(req.get("id", "")))
+        if s is None or not s.wants_digest:
+            return {"ok": False, "message": "그 세션이 없거나 승인을 기다리지 않습니다."}
+        tok = str(req.pop("token", "")).strip()
+        who = {"device": s.device_name, "ip": s.ip}
+        try:
+            who_is = self.token_check(tok, approval.owner, approval.repo)
+        except owner_token.TokenError as exc:
+            audit.add("소유자 토큰(콘솔)", ok=False, detail="확인 실패", **who)
+            return {"ok": False, "message": str(exc), "alive": exc.alive}
+        try:
+            revoked = self.token_revoke(tok)
+        finally:
+            tok = ""
+        gk.approve(s)
+        word = {owner_token.REVOKED: "자동 폐기됨", owner_token.REQUESTED: "폐기 요청됨"}.get(revoked, "폐기 실패")
+        audit.add("소유자 토큰(콘솔)", detail=f"{who_is.login} 확인 · {s.wants} 승인 · {word}", **who)
+        return {"ok": True, "login": who_is.login, "revoked": revoked, "wants": s.wants}
+
+
+# ---------------------------------------------------------------------------
+# 정규화 — 정상 웹은 만들 수 없는 것만 '확실' 로 봄(그 밖은 400)
+# ---------------------------------------------------------------------------
+def _normalize(req, *, split: bool) -> str:
+    """문제가 있으면 사유(확실한 침해 신호), 없으면 빈 값."""
+    if not isinstance(req, dict) or not set(req) <= web.FIELDS or any(k not in req for k in _REQUIRED):
+        return "fields"
+    method, target, ip, cookie, body = (req[k] for k in _REQUIRED)
+    if method not in ("GET", "POST") or not all(isinstance(v, str) for v in (target, ip, cookie, body)):
+        return "types"
+    if web.normalize_target(target) != target:
+        return "target"
+    if web.normalize_cookie(cookie) != cookie:
+        return "cookie"
+    try:
+        if tcptable._canon(ip) != ip:
+            return "ip_form"
+    except ValueError:
+        return "ip_form"
+    if split and not checks.in_tailnet(ip):
+        return "ip_range"
+    if method == "GET" and body:
+        return "body_on_get"
+    if body and not web.json_depth_ok(body):
+        return "body"
+    if split or "port" in req or "local" in req:
+        port, local = req.get("port"), req.get("local")
+        if not isinstance(port, int) or isinstance(port, bool) or not 0 < port < 65536:
+            return "port"
+        if not isinstance(local, str) or local.count(":") < 1:
+            return "local"
+    return ""
+
+
+def _brief(req) -> str:
+    """잠금 기록에 남길 요청 요약(본문·쿠키 없음)."""
+    if not isinstance(req, dict):
+        return type(req).__name__
+    t = req.get("target")
+    return json.dumps({"method": req.get("method"), "target": t[:200] if isinstance(t, str) else repr(t)[:80],
+                       "ip": req.get("ip"), "port": req.get("port"), "keys": sorted(map(str, req))[:12]},
+                      ensure_ascii=False)
+
+
+def _locked(target) -> Reply:
+    msg = "관리 서버가 잠겨 있습니다. 서버 PC 소유자가 확인한 뒤에 풀립니다."
+    if isinstance(target, str) and target.startswith("/api/"):
+        return _json(503, {"error": "lockdown", "message": msg})
+    return Reply(503, msg.encode("utf-8"), _TEXT)
+
+
+def canonical(x):
+    """승인 digest 용 정규형: 문자열은 NFC + 앞뒤 공백 제거, 사전은 키 정렬."""
+    if isinstance(x, str):
+        return unicodedata.normalize("NFC", x).strip()
+    if isinstance(x, dict):
+        return {str(k): canonical(x[k]) for k in sorted(x, key=str)}
+    if isinstance(x, list):
+        return [canonical(v) for v in x]
+    return x
+
+
+def digest_of(path: str, data: dict, *, sid: str, device: str) -> str:
+    blob = json.dumps({"path": path, "args": canonical(data), "sid": sid, "device": device},
+                      sort_keys=True, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
 
 
 def _json(status: int, data: dict, *, cookie: str = "") -> Reply:
@@ -203,7 +350,7 @@ class _Call:
         c, who = self.core, {"device": d.name, "ip": self.ip}
         try:
             if rule in (APPROVED, BY_ACTION):
-                no = self._need_approval(s, data, rule)
+                no = self._need_approval(s, d, path, data, rule)
                 if no:
                     return no
             if path.startswith("/api/approve"):
@@ -225,41 +372,51 @@ class _Call:
         except apps.AppError as exc:
             return _app_error(exc)
 
-    def _need_approval(self, s, data: dict, rule: int) -> Reply | None:
-        """승인이 필요한데 없으면 거절 답. 무엇을 하려는지는 서버가 기억해 코드 요청에 적습니다."""
-        what = "시간표 저장"
+    def _describe(self, path: str, data: dict, rule: int) -> str | None:
+        """승인이 필요하면 사람이 읽을 요약, 아니면 None. 틀린 요청은 여기서 AppError(승인을 묻기 전에)."""
         if rule == BY_ACTION:
             action, opts = str(data.get("action", "")), data.get("opts", {})
-            if not isinstance(opts, dict):
-                raise apps.AppError(400, "bad_value", "요청 형식이 올바르지 않습니다.")
+            self.core.alfred.validate(action, opts)
             if not apps.needs_approval(action, opts):
                 return None
-            what = apps.TITLES.get(action, "알 수 없는 작업")
-        if self.gk.approved(s):
+            extra = [f"{k}={opts[k]}" for k in ("minutes", "dry_run") if k in opts]
+            return apps.TITLES[action] + (f" ({', '.join(extra)})" if extra else "")
+        tt = apps.parse_timetable(data)
+        return f"시간표 저장 — 수업 {len(tt.courses)}개 · 휴일 {len(tt.holidays)}개"
+
+    def _need_approval(self, s, d, path: str, data: dict, rule: int) -> Reply | None:
+        """승인이 필요한데 이 작업에 대한 승인이 없으면 거절 답. 승인은 이 작업 내용(digest) 한 번에만 쓰입니다."""
+        summary = self._describe(path, data, rule)
+        if summary is None:
             return None
-        s.wants = what
-        return _json(403, {"error": "approve"})
+        digest = digest_of(path, data, sid=s.sid, device=d.name)
+        if self.gk.consume(s, digest):
+            return None
+        s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
+        return _json(403, {"error": "approve", "summary": summary, "check": digest[:8]})
 
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:
-        gk, approval, audit = self.gk, self.core.approval, self.core.audit
+        gk, approval, audit, split = self.gk, self.core.approval, self.core.audit, self.core.split
         wait = gk.locked(self.ip, "approve")
         if wait:
             return _json(423, {"retry_after": wait})
         if path == "/api/approve/request":               # 무엇을 하려는지는 서버가 막은 작업에서 가져옴
-            if not s.wants:
+            if not s.wants_digest:
                 return _json(409, {"error": "nothing", "message": "승인이 필요한 작업을 먼저 누르세요."})
+            what = f"{s.wants} · 확인값 {s.wants_digest[:8]}"
             try:
-                sent = approval.send(s.sid, what=s.wants, **who)
+                sent = approval.send(s.sid, what=what, **who)
             except ReportError as exc:
                 audit.add("승인 코드", ok=False, detail="보내지 못함", **who)
-                s.token_open = approval.configured()     # 맞춰 볼 저장소가 있을 때만
+                s.token_open = approval.configured() and not split    # 분리 모드는 서버 PC 콘솔에서만
                 return _json(502, {"error": "report", "message": str(exc), "token": s.token_open,
-                                   "owner": approval.owner, "repo": approval.repo})
+                                   "console": split and approval.configured(),
+                                   "owner": approval.owner, "repo": approval.repo, "check": s.wants_digest[:8]})
             s.token_open = False
             audit.add("승인 코드", detail=f"보냄 · {s.wants}", **who)
-            return _json(200, sent)
+            return _json(200, {**sent, "check": s.wants_digest[:8]})
         if path == "/api/approve/token":
-            if not s.token_open or not s.wants:
+            if not s.token_open or not s.wants_digest:
                 return _json(409, {"error": "closed", "message": "승인 코드를 먼저 요청하세요. 토큰은 코드를 "
                                    "올리지 못했을 때만 받습니다."})
             tok = str(data.get("token", "")).strip()
@@ -275,14 +432,14 @@ class _Call:
             finally:
                 data.clear()                             # 토큰을 더 들고 있지 않음
             gk.passed(self.ip, "approve")
-            s.wants, s.token_open = "", False
+            s.token_open = False
             try:                                         # 인증에 쓴 토큰은 바로 자동 폐기
                 revoked = self.core.token_revoke(tok)
             finally:
                 tok = ""
-            gk.approve(s)                                # 폐기를 기다린 시간이 5분에서 빠지지 않게 마지막에
+            gk.approve(s)                                # 폐기를 기다린 시간이 승인 시간에서 빠지지 않게 마지막에
             word = {owner_token.REVOKED: "자동 폐기됨", owner_token.REQUESTED: "폐기 요청됨"}.get(revoked, "폐기 실패")
-            audit.add("소유자 토큰", detail=f"{who_is.login} 확인 · 5분 승인 · {word}", **who)
+            audit.add("소유자 토큰", detail=f"{who_is.login} 확인 · {s.wants} 승인 · {word}", **who)
             return _json(200, {"approved": gk.approved(s), "login": who_is.login, "expires": who_is.expires,
                                "revoked": revoked})
         if not approval.waiting(s.sid):
@@ -293,8 +450,7 @@ class _Call:
             return _json(423, {"retry_after": lock}) if lock else _json(401, {"left": left})
         gk.passed(self.ip, "approve")
         gk.approve(s)
-        s.wants = ""
-        audit.add("승인 코드", detail="5분 승인", **who)
+        audit.add("승인 코드", detail=f"{s.wants} 승인", **who)
         return _json(200, {"approved": gk.approved(s)})
 
     # -- 게이트 ---------------------------------------------------------------
@@ -347,3 +503,33 @@ class _Call:
 
 def _app_error(exc: apps.AppError) -> Reply:
     return _json(exc.code, {"error": exc.error, "message": exc.message})
+
+
+def make_conn_check(host: str, port: int, expected_exe: str, *,
+                    owner: Callable[..., int | None] = tcptable.owner,
+                    path_of: Callable[[int], str] = tcptable.process_path) -> ConnCheck:
+    """분리 모드: 웹이 말한 (접속 IP:포트 → 웹 수신 주소)가 Windows 연결표에 있고, 그 연결의 주인이 통로로
+    붙은 웹 프로세스이며, 그 프로세스가 설치한 python.exe 인지. 문제가 있으면 사유."""
+    want_local = f"{host}:{port}"
+    warned = {"path": False}
+
+    def check(req: dict, peer_pid: int | None) -> str | None:
+        if req.get("local") != want_local:
+            return "local_mismatch"
+        if peer_pid is None:
+            return "peer_unknown"
+        pid = owner(host, port, req["ip"], req["port"])
+        if pid is None:
+            return "ip_not_connected"
+        if pid != peer_pid:
+            return "conn_not_web"
+        path = path_of(peer_pid)
+        if not path:                                   # 읽지 못하면 잠그지 않음(오탐으로 잠그는 방해를 막음)
+            if not warned["path"]:
+                log.warning("웹 프로세스(PID %s)의 실행 파일을 읽지 못했습니다 — 경로 확인은 건너뜀", peer_pid)
+                warned["path"] = True
+            return None
+        if expected_exe and Path(path).resolve() != Path(expected_exe).resolve():
+            return "peer_not_web"
+        return None
+    return check

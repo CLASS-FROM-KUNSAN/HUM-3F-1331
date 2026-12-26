@@ -16,7 +16,7 @@ from multiprocessing.connection import Client, Listener, answer_challenge, deliv
 from pathlib import Path
 
 from ..logging_setup import get as get_logger
-from . import web
+from . import tcptable, web
 
 log = get_logger("admin_server.channel")
 MAX_REQ = web.MAX_BODY * 6 + 64 * 1024     # JSON 으로 감싸면 글자마다 늘어날 수 있음
@@ -61,12 +61,26 @@ class Channel:
                 conn = self._listener.accept()
             except OSError:
                 return
+            peer = self._listener.last_accepted
             if not self._slots.acquire(blocking=False):
                 conn.close()
                 continue
-            threading.Thread(target=self._one, args=(conn,), daemon=True).start()
+            threading.Thread(target=self._one, args=(conn, peer), daemon=True).start()
 
-    def _one(self, conn) -> None:
+    def peer_pid(self, peer) -> int | None:
+        """통로에 붙은 상대 프로세스(웹이 말한 값이 아니라 Windows 연결표로)."""
+        try:
+            return tcptable.owner(peer[0], int(peer[1]), "127.0.0.1", self.port)
+        except (TypeError, ValueError, IndexError, OSError):
+            return None
+
+    def rotate(self, link: Path | None = None) -> None:
+        """열쇠를 새로. 예전 열쇠를 가진 쪽(장악된 웹 포함)은 더 못 붙음. link 의 web.json 은 지움(다시 publish 할 때까지)."""
+        self.key = secrets.token_bytes(32)
+        if link is not None:
+            (link / "web.json").unlink(missing_ok=True)
+
+    def _one(self, conn, peer=None) -> None:
         try:
             with conn:
                 deliver_challenge(conn, self.key)          # 상대가 열쇠를 아는지
@@ -77,7 +91,7 @@ class Channel:
                 if req.get("v") != web.PROTOCOL:
                     head, body = {"status": 503, "type": "text/plain; charset=utf-8"}, OLD_WEB.encode("utf-8")
                 else:
-                    r = self._handle(req)
+                    r = self._handle(req, self.peer_pid(peer))
                     head = {"status": r.status, "type": r.type, "cookie": r.cookie, "location": r.location}
                     body = r.body
                 conn.send_bytes(json.dumps(head).encode("utf-8"))

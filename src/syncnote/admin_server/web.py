@@ -8,6 +8,8 @@
 from __future__ import annotations
 
 import json
+import posixpath
+import re
 import socket
 import ssl
 import sys
@@ -19,9 +21,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from multiprocessing import AuthenticationError
 from multiprocessing.connection import Client
 from pathlib import Path
-from urllib.parse import urlsplit
+from urllib.parse import quote, unquote, urlsplit
 
-PROTOCOL = 1                       # 본체와 주고받는 형식. 바꾸면 웹 쪽을 다시 설치해야 함
+PROTOCOL = 2                       # 본체와 주고받는 형식. 바꾸면 웹 쪽을 다시 설치해야 함
 COOKIE = "sn_admin"
 MAX_BODY = 128 * 1024
 MAX_TARGET = 2048
@@ -30,6 +32,59 @@ REPLY_SEC = 180                    # GitHub 에 코드를 올리는 요청이 �
 CSP = ("default-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; "
        "object-src 'none'")
 Forward = Callable[[dict], dict]   # 요청 → {status, type, body(bytes), cookie, location}
+
+
+# ---------------------------------------------------------------------------
+# 정규화 — 웹과 본체가 **같은 함수**를 씁니다(본체는 이 모듈을 import). 정상 웹은 여기서 걸린 요청을
+# 본체에 보내지 않으므로, 본체가 같은 검사에서 걸리는 요청을 받으면 '웹이 바뀌었다' 는 확실한 신호입니다.
+# ---------------------------------------------------------------------------
+_COOKIE_RE = re.compile(r"[A-Za-z0-9_-]{43}")
+_SAFE_PATH = "/-._~!$&'()*+,;=:@"
+FIELDS = frozenset({"v", "method", "target", "ip", "port", "local", "cookie", "body"})
+
+
+def normalize_target(target: str) -> str | None:
+    """요청 주소의 정규형. 디코딩 한 번 → normpath → 다시 인코딩한 값이 원래와 같아야 함. 아니면 None."""
+    if not isinstance(target, str) or not target.startswith("/") or len(target) > MAX_TARGET:
+        return None
+    if any(c in target for c in "\x00\\#") or any(ord(c) < 0x21 or ord(c) > 0x7e for c in target):
+        return None
+    path, _, query = target.partition("?")
+    try:
+        raw = unquote(path, errors="strict")
+    except UnicodeDecodeError:
+        return None
+    if "\x00" in raw or "\\" in raw or "//" in raw or ".." in raw.split("/"):
+        return None
+    norm = posixpath.normpath(raw)
+    if raw.endswith("/") and norm != "/":
+        return None
+    if norm != raw or quote(norm, safe=_SAFE_PATH) != path:
+        return None
+    return path + ("?" + query if query else "")
+
+
+def normalize_cookie(value: str) -> str:
+    """세션 쿠키 정규형(token_urlsafe(32) = 43자). 모양이 다르면 빈 값."""
+    return value if isinstance(value, str) and _COOKIE_RE.fullmatch(value) else ""
+
+
+def json_depth_ok(body: str, limit: int = 6) -> bool:
+    """JSON 본문이 객체 하나이고 깊이가 limit 이하인가."""
+    try:
+        data = json.loads(body)
+    except (ValueError, RecursionError):
+        return False
+
+    def depth(x, d=1):
+        if d > limit:
+            return False
+        if isinstance(x, dict):
+            return all(isinstance(k, str) and depth(v, d + 1) for k, v in x.items())
+        if isinstance(x, list):
+            return all(depth(v, d + 1) for v in x)
+        return True
+    return isinstance(data, dict) and depth(data)
 
 
 class CoreDown(Exception):
@@ -109,9 +164,14 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
         def _pass(self, method: str, body: str = "") -> None:
             if len(self.path) > MAX_TARGET:
                 return self._error(414, "too_long")
+            target = normalize_target(self.path)
+            if target is None or (body and not json_depth_ok(body)):
+                return self._error(400, "bad_request")
+            local = self.connection.getsockname()
             try:
-                r = forward({"method": method, "target": self.path, "ip": self.client_address[0],
-                             "cookie": self._cookie(), "body": body})
+                r = forward({"method": method, "target": target, "ip": self.client_address[0],
+                             "port": int(self.client_address[1]), "local": f"{local[0]}:{local[1]}",
+                             "cookie": normalize_cookie(self._cookie()), "body": body})
             except CoreDown:
                 return self._error(503, "core_down", "관리 서버 본체가 꺼져 있습니다. 서버 PC에 로그온돼 있는지 확인하세요.")
             return self._send(r["status"], r["body"], r["type"], cookie=r.get("cookie", ""),

@@ -66,9 +66,10 @@ def test_core_does_not_open_the_network_or_read_secrets_itself():
 # -- 권한 표 -----------------------------------------------------------------
 def test_unlisted_addresses_are_refused():
     c = make_core()
-    for m, p in (("GET", "/api/new"), ("GET", "/static/../core.py"), ("GET", "/static/nope.js"),
+    for m, p in (("GET", "/api/new"), ("GET", "/static/nope.js"),
                  ("POST", "/api/overview"), ("GET", "/api/alfred/run"), ("POST", "/alfred")):
-        assert c.handle(req(m, p, body="{}")).status == 404, (m, p)
+        assert c.handle(req(m, p, body="{}" if m == "POST" else "")).status == 404, (m, p)
+    assert c.control.active() is None
 
 
 def test_everything_past_the_gate_refuses_a_fresh_visitor():
@@ -88,8 +89,18 @@ def test_open_addresses_are_only_public_files():
 @pytest.mark.parametrize("bad", [
     {}, {"method": "PUT"}, req(ip=None), req(cookie=["x"]), req("POST", "/api/gate/pc", body="[1]"),
     req("POST", "/api/gate/pc", body="{"), req("POST", "/api/gate/pc", body="[" * 4000), req(target="http://[")])
-def test_core_does_not_trust_the_shape_of_a_request(bad):
-    assert make_core().handle(bad).status == 400
+def test_core_locks_on_a_request_a_real_web_cannot_make(bad):
+    c = make_core()
+    assert c.handle(bad).status == 503 and c.control.active() is not None          # 정상 웹은 못 만드는 모양 → 잠금
+    assert c.handle(req()).status == 503                                             # 잠긴 뒤에는 정상 요청도 거절
+
+
+@pytest.mark.parametrize("bad", [
+    req(target="/static/../core.py"), req(target="/a//b"), req(cookie="short"), req(ip="100.064.0.1"),
+    req(body="{}"), {**req(), "extra": 1}, {**req(), "port": "80", "local": "1:2"}])
+def test_core_locks_on_unnormalized_fields(bad):
+    c = make_core()
+    assert c.handle(bad).status == 503 and c.control.active()["reason"]
 
 
 def test_core_checks_the_size_again():
@@ -151,7 +162,7 @@ def test_old_web_is_told_to_reinstall(chan):
 
 
 def test_a_bug_in_one_request_does_not_stop_the_channel():
-    def handle(r):
+    def handle(r, peer_pid=None):
         if r["target"] == "/boom":
             raise RuntimeError("bug")
         return core.Reply(200, b"ok", "text/plain")
