@@ -205,9 +205,9 @@ def test_when_the_server_is_off_it_opens_on_the_next_start(tmp_path):
 
 
 def test_new_app_also_needs_the_security_questions_once_they_exist(tmp_path):
-    from syncnote.admin_server.recovery import SUGGEST
+    from syncnote.admin_server.questions import EXAMPLES
     pc = PC(tmp_path).lock()
-    pc.u.rec.save([(q, f"답변 {q.rstrip('?')}") for q in SUGGEST[:5]])
+    pc.u.rec.save([(q, f"답변 {q.rstrip('?')}") for q in EXAMPLES[:5]])
     pc.wrong_answers = True
     assert pc.u.run(new_app=True) == 1 and pc.key == KEY and pc.c.active() and pc.revoked == [TOKEN]
     pc.wrong_answers = False

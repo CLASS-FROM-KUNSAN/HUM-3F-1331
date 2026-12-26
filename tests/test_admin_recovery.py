@@ -19,6 +19,7 @@ from syncnote.admin_server import (
     leftover,
     limits,
     local,
+    questions,
     recovery,
     totp,
     totp_reset,
@@ -30,7 +31,7 @@ from syncnote.admin_server.gate import MAX_FAILS, Gatekeeper
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 SID, PW = "20231234", "school pw"
-PAIRS = [(q, f"나만아는답{n}") for n, q in enumerate(recovery.SUGGEST[:5])]
+PAIRS = [(q, f"나만아는답{n}") for n, q in enumerate(questions.EXAMPLES[:5])]
 
 
 class PC:
@@ -64,8 +65,8 @@ class PC:
     def hidden(self, q):
         self.asked.append(q)
         if "한 번 더" not in q:
-            self.q = next(k for k in self.answers if k in q)
-        return self.answers[self.q]
+            self.q = next((k for k in self.answers if k in q), q)
+        return self.answers.get(self.q, f"새 답 {self.q}")
 
     def reset(self, **kw):
         def wipe():
@@ -126,16 +127,19 @@ def test_swapping_the_question_file_or_the_key_is_noticed(tmp_path):
 
 
 def test_choosing_needs_five_different_questions_and_a_repeat(tmp_path):
-    replies = iter(["1", "1", "아", "2", "3", "4", "내가 직접 쓴 질문은 무엇일까?", "n"])
+    replies = iter(["1", "1", "아", "2", "3", "0", "내가 직접 쓴 질문은 무엇일까?", "4"])
     hid = iter(["첫번째 답", "첫번째답",                      # 1
                 "둘째 답", "둘째 답이 다름",                  # 2: 다시 넣은 것이 다름 → 버림
                 "첫번째 답",                                 # 3: 겹치는 답 → 버림
                 "넷째 답", "넷째 답", "다섯째", "다섯째"])
-    says = []
+    says, book = [], questions.Book(tmp_path)
     with pytest.raises(StopIteration):                       # 아직 세 개뿐이라 끝나지 않고 계속 물음
-        recovery.choose(ask=lambda q: next(replies), hidden=lambda q: next(hid), say=says.append)
+        recovery.choose(ask=lambda q: next(replies), hidden=lambda q: next(hid), say=says.append, book=book)
     out = "\n".join(says)
     assert all(w in out for w in ("이미 고른 질문", "문장으로", "두 답이 다릅니다", "답이 같습니다")) and "더 정할까요" not in out
+    lists = [x for x in says if x.startswith("\n  1. ")]
+    assert len(lists) == 2 and lists[0] != lists[1]          # 0 을 넣으면 다시 뽑음
+    assert book.own() == ["내가 직접 쓴 질문은 무엇일까?"]
 
 
 # -- 등록할 때 강제 ----------------------------------------------------------------

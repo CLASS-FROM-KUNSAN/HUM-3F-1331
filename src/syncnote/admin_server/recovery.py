@@ -22,15 +22,14 @@ from pathlib import Path
 
 from . import seal
 from .local import Tries
+from .questions import Book, draw
 
 LEAST, MOST = 5, 10
+SHOW = 10                              # 검은 창에서 한 번에 보여 주는 질문 수
 MAX_MISS, WAIT = 3, 3600
 _N, _R, _P = 2 ** 15, 8, 1
-SUGGEST = (
-    "처음으로 혼자 간 여행에서 묵은 곳은?", "어릴 때 잃어버려 가장 아까웠던 물건은?", "처음 내 돈으로 산 게임이나 음반은?",
-    "학교 급식에서 가장 싫어한 반찬은?", "가장 무섭게 본 영화는?", "어릴 때 집에서만 쓰던 별명은?",
-    "처음 길렀던 동물이나 식물의 이름은?", "지금까지 받은 가장 이상한 선물은?",
-)
+# 창으로 묻기(recovery_window). cli 가 켬. None 이면 검은 창에서만(시험·화면 없는 PC)
+WINDOW = None
 
 
 def norm_answer(text: str) -> str:
@@ -41,6 +40,14 @@ def norm_answer(text: str) -> str:
 
 def norm_question(text: str) -> str:
     return " ".join(seal.norm_text(text).split())[:120]
+
+
+def why_bad_question(q: str) -> str:
+    return "" if len(norm_answer(q)) >= 4 else "질문을 고르거나 문장으로 쓰세요."
+
+
+def why_same_question(q: str, others: list[str]) -> str:
+    return "이미 고른 질문입니다." if norm_answer(q) in {norm_answer(o) for o in others} else ""
 
 
 def why_weak(question: str, answer: str, others: list[str], *, known: tuple[str, ...] = ()) -> str:
@@ -76,6 +83,7 @@ class Recovery:
     def __init__(self, state: Path, *, pepper: Callable[[], str] = _pepper,
                  save_pepper: Callable[[str], None] = _save_pepper, now: Callable[[], float]) -> None:
         d = Path(state) / "admin_server"
+        self.book = Book(d)
         self.path, self.pepper, self.save_pepper = d / "recovery.json", pepper, save_pepper
         self.tries = Tries(d / "recovery_tries.json", now, most=MAX_MISS, wait=WAIT, grow=True)
 
@@ -142,26 +150,55 @@ class Recovery:
 
 
 # -- 창에서 묻기 ----------------------------------------------------------------
+def use_window() -> None:
+    """질문을 창(펼침 목록)으로 묻게 함. 열 수 없으면 검은 창으로."""
+    global WINDOW
+    from . import recovery_window
+    WINDOW = recovery_window
+
+
+def _in_window(what: str, *args, say: Callable[[str], None]):
+    """(창에서 했는지, 결과). 사람이 창을 닫으면 KeyboardInterrupt(그만둠)."""
+    if WINDOW is None:
+        return False, None
+    say("새로 뜬 창에서 계속하세요.")
+    try:
+        got = getattr(WINDOW, what)(*args)
+    except Exception as exc:  # noqa: BLE001 — 창이 안 되면 검은 창에서라도(답은 예외에 없음)
+        say(f"창을 열지 못해 여기서 묻습니다({type(exc).__name__}).")
+        return False, None
+    if got is None:
+        raise KeyboardInterrupt
+    return True, got
+
+
 def choose(*, ask: Callable[[str], str], hidden: Callable[[str], str], say: Callable[[str], None],
-           known: tuple[str, ...] = ()) -> list[tuple[str, str]]:
-    """질문 5개 이상을 정하게 함. 그만두는 길은 Ctrl+C 뿐(그러면 인증 앱도 등록되지 않음)."""
+           known: tuple[str, ...] = (), book: Book) -> list[tuple[str, str]]:
+    """질문 5개 이상을 정하게 함. 그만두는 길은 창 닫기·Ctrl+C 뿐(그러면 인증 앱도 등록되지 않음)."""
     known = (*known, getpass.getuser(), socket.gethostname())
+    done, got = _in_window("choose", book, known, say=say)
+    if done:
+        return got
     say(f"\n폰을 잃어버렸을 때를 위해 보안 질문을 {LEAST}개 이상 정합니다. 정하지 않으면 인증 앱을 등록할 수 없습니다."
         "\n나만 아는 것으로 고르세요. 학교·생일·고향처럼 다른 사람이 찾을 수 있는 답은 피하세요."
-        "\n띄어쓰기와 문장부호는 나중에 달라도 됩니다. 답은 화면에 보이지 않고, 저장도 알아볼 수 없게 합니다.\n")
-    for n, q in enumerate(SUGGEST, 1):
-        say(f"  {n}. {q}")
+        "\n띄어쓰기와 문장부호는 나중에 달라도 됩니다. 답은 화면에 보이지 않고, 저장도 알아볼 수 없게 합니다.")
+    shown: list[str] = []
     pairs: list[tuple[str, str]] = []
     while len(pairs) < MOST:
         if len(pairs) >= LEAST and ask(f"{len(pairs)}개를 정했습니다. 하나 더 정할까요? (Y/N) ").strip().lower() not in ("y", "yes", "ㅛ"):
             break
-        raw = ask(f"\n질문 {len(pairs) + 1} — 위의 번호나 직접 쓴 질문: ").strip()
-        q = SUGGEST[int(raw) - 1] if raw.isascii() and raw.isdecimal() and 1 <= int(raw) <= len(SUGGEST) else norm_question(raw)
-        if len(norm_answer(q)) < 4:
-            say("번호를 넣거나 질문을 문장으로 쓰세요.")
+        if not shown:
+            shown = draw(SHOW, [q for q in book.all() if q not in {p[0] for p in pairs}])
+            say("\n" + "\n".join(f"  {n}. {q}" for n, q in enumerate(shown, 1)))
+        raw = ask(f"\n질문 {len(pairs) + 1} — 위의 번호나 직접 쓴 질문(다시 뽑으려면 0): ").strip()
+        num = int(raw) if raw.isascii() and raw.isdecimal() else -1
+        if num == 0:
+            shown = []
             continue
-        if norm_answer(q) in {norm_answer(p[0]) for p in pairs}:
-            say("이미 고른 질문입니다.")
+        q = shown[num - 1] if 1 <= num <= len(shown) else norm_question(raw)
+        why = why_bad_question(q) or why_same_question(q, [p[0] for p in pairs])
+        if why:
+            say(why)
             continue
         a = norm_answer(hidden(f"  {q}\n  답(보이지 않음): "))
         weak = why_weak(q, a, [p[1] for p in pairs], known=known)
@@ -171,6 +208,7 @@ def choose(*, ask: Callable[[str], str], hidden: Callable[[str], str], say: Call
         if norm_answer(hidden("  한 번 더: ")) != a:
             say("두 답이 다릅니다. 이 질문을 다시 정하세요.")
             continue
+        book.add(q)                                    # 직접 쓴 질문은 다음에도 고를 수 있게
         pairs.append((q, a))
     return pairs
 
@@ -182,8 +220,11 @@ def challenge(rec: Recovery, *, hidden: Callable[[str], str], say: Callable[[str
         say(stop)
         return False
     qs = rec.questions()
-    say(f"\n보안 질문 {len(qs)}개에 모두 답하세요. 답은 화면에 보이지 않습니다.")
-    if rec.check([hidden(f"  {n}. {q}\n  답: ") for n, q in enumerate(qs, 1)]):
+    done, answers = _in_window("answer", qs, say=say)
+    if not done:
+        say(f"\n보안 질문 {len(qs)}개에 모두 답하세요. 답은 화면에 보이지 않습니다.")
+        answers = [hidden(f"  {n}. {q}\n  답: ") for n, q in enumerate(qs, 1)]
+    if rec.check(answers):
         rec.tries.reset()
         return True
     say(rec.tries.missed("보안 질문") + " 어느 답이 틀렸는지는 알려 드리지 않습니다.")

@@ -1857,6 +1857,7 @@ def _admin_sweep(cfg, layout) -> None:
 
     if not local.person_here():
         return
+    recovery.use_window()                              # 보안 질문은 창에서 고르고 답함(못 열면 이 창에서)
     a, tell = alarm.Alarm(alarm.path_of(layout.state)), _admin_notifier(cfg)
 
     def ring(why: str) -> None:
