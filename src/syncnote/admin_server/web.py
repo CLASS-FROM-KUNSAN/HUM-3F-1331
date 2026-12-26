@@ -203,6 +203,10 @@ def make_http(host: str, port: int, forward: Forward, ssl_ctx: ssl.SSLContext | 
         def send_error(self, code, message=None, explain=None):
             """http.server 가 스스로 내는 오류(모르는 메서드, 깨진 요청 줄)도 같은 모양·같은 보안 머리글로."""
             self.close_connection = True
+            # 요청 줄이 깨지면 http.server 는 request_version 을 HTTP/0.9 로 둡니다. 3.10~3.11 은 그때 머리글을 아예
+            # 보내지 않아 보안 머리글이 빠짐 — 1.0 으로 답해 언제나 머리글이 가게 함
+            if not str(getattr(self, "request_version", "")).startswith("HTTP/1"):
+                self.request_version = "HTTP/1.0"
             self._error({501: "method", 414: "too_long"}.get(int(code), "bad_request"))
 
         def _cookie(self) -> str:
