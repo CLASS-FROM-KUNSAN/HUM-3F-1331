@@ -27,7 +27,6 @@ from .audit import Audit
 from .control import Control
 from .gate import Gatekeeper
 from .report import ReportCode, ReportError
-from .totp import TotpStore
 from .web import MAX_BODY as MAX_BODY_TIMETABLE
 
 log = get_logger("admin_server")
@@ -48,25 +47,15 @@ GATE = 1          # 게이트를 지나는 중(기기 확인은 그 안에서)
 DONE = 2          # 세 게이트를 모두 통과한 세션
 APPROVED = 3      # DONE + 이 작업에 대한 승인
 BY_ACTION = 4     # DONE, 그리고 작업에 따라 APPROVED(apps.needs_approval)
-CONTROL = 5       # DONE + TOTP 로 받은 이 작업의 승인(통제 기능 — 승인 코드·소유자 토큰으로는 안 됨)
-
-# 통제 기능(웹). TOTP 로만 — docs/ADMIN_COMPROMISE.md "최고 권한(TOTP)"
-CONTROL_ACTIONS = {"clear_alert": "경계 해제", "revoke_all": "모든 접속 끊기(이 접속 포함)",
-                   "rotate": "통로 열쇠 교체", "lockdown": "지금 잠금"}
-SETUP_HINT = ("서버 PC 에서 setup.bat 또는 doctor.bat 을 실행해 인증 앱(TOTP)을 설정하세요"
-              "(또는 python -m syncnote admin-server --totp-setup).")
-# 연결 확인에서 '요청만 거절' 할 사유(정상 상황에서도 생길 수 있음 → 잠그지 않고 경계만)
-SOFT_CONN = frozenset({"ip_not_connected", "peer_unknown", "self_ip"})
 
 RULES: dict[tuple[str, str], int] = {
     ("GET", "/"): OPEN, ("GET", "/healthz"): OPEN, ("GET", "/favicon.ico"): OPEN,
     **{("GET", f"/static/{n}"): OPEN for n in STATIC_FILES},
     ("GET", "/api/gate"): GATE, ("POST", "/api/gate/student"): GATE, ("POST", "/api/gate/pc"): GATE,
-    ("POST", "/api/gate/logout"): GATE, ("POST", "/api/gate/totp"): GATE,
+    ("POST", "/api/gate/logout"): GATE,
     **{("GET", p): DONE for p in APPS},
     ("GET", "/api/overview"): DONE, ("GET", "/api/alfred"): DONE, ("GET", "/api/timetable"): DONE,
     ("POST", "/api/approve/request"): DONE, ("POST", "/api/approve/token"): DONE, ("POST", "/api/approve"): DONE,
-    ("POST", "/api/approve/totp"): DONE, ("POST", "/api/control"): CONTROL,
     ("POST", "/api/alfred/stop"): DONE, ("POST", "/api/sessions/revoke"): DONE,   # 막는 동작이라 승인 없이 바로
     ("POST", "/api/alfred/run"): BY_ACTION,
     ("POST", "/api/timetable"): APPROVED,
@@ -80,8 +69,6 @@ API_POST = tuple(p for (m, p), r in RULES.items() if m == "POST" and r >= DONE)
 SCHEMA: dict[str, frozenset[str]] = {
     "/api/gate/student": frozenset({"id", "password"}), "/api/gate/pc": frozenset({"user", "password"}),
     "/api/gate/logout": frozenset(), "/api/approve/request": frozenset(), "/api/approve": frozenset({"code"}),
-    "/api/gate/totp": frozenset({"code"}), "/api/approve/totp": frozenset({"code"}),
-    "/api/control": frozenset({"action"}),
     "/api/approve/token": frozenset({"token"}), "/api/alfred/run": frozenset({"action", "opts"}),
     "/api/alfred/stop": frozenset(), "/api/sessions/revoke": frozenset(),
     "/api/timetable": frozenset({"courses", "holidays", "base"}),
@@ -111,8 +98,7 @@ class Core:
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
                  conn_check: ConnCheck | None = None,
-                 on_lockdown: Callable[[str, str], None] | None = None,
-                 totp: TotpStore | None = None, on_alert: Callable[[str, str], None] | None = None) -> None:
+                 on_lockdown: Callable[[str, str], None] | None = None) -> None:
         self.label, self.gatekeeper, self.device_check = label, gatekeeper, device_check
         self.student_check, self.pc_check = student_check, pc_check
         self.token_check, self.token_revoke = token_check, token_revoke
@@ -122,22 +108,6 @@ class Core:
         self.approval = approval or ReportCode("", "")
         self.control = control or Control(None)
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
-        self.totp, self.on_alert = totp or TotpStore(), on_alert
-
-    # -- 경계 ---------------------------------------------------------------
-    def alerting(self) -> bool:
-        return self.control.alert() is not None
-
-    def raise_alert(self, reason: str, detail: str = "") -> None:
-        """비정상 접속·침해 신호. 그때부터 들어오기·승인·통제가 TOTP 로만(푸는 것도 TOTP)."""
-        new = self.control.raise_alert(reason, detail)
-        if not new:
-            return
-        n = self.gatekeeper.require_totp()
-        log.warning("관리 서버 경계: %s %s (TOTP 로 다시 확인할 접속 %d개)", reason, detail[:200], n)
-        self.audit.add("경계", ok=False, detail=reason)
-        if self.on_alert is not None:
-            threading.Thread(target=self.on_alert, args=(reason, detail), name="admin-alert", daemon=True).start()
 
     # -- 잠금 ---------------------------------------------------------------
     def lockdown(self, reason: str, detail: str = "") -> None:
@@ -162,9 +132,6 @@ class Core:
             return _locked("")
         if self.conn_check is not None:
             why = self.conn_check(req, peer_pid)
-            if why in SOFT_CONN:                       # 끊긴 연결 · 서버 PC 자신 — 거절하고 경계만
-                self.raise_alert(why, _brief(req))
-                return _json(503, {"error": "conn", "message": "연결을 확인하지 못했습니다. 다시 시도하세요."})
             if why:
                 self.lockdown(why, _brief(req))
                 return _locked("")
@@ -185,10 +152,7 @@ class Core:
                 return call.gate_state()
             return call.get(url.path, dict(parse_qsl(url.query, keep_blank_values=True)))
         data = _parse(body, MAX_BODY_TIMETABLE if url.path == "/api/timetable" else MAX_BODY)
-        if data is None:
-            return _json(400, {"error": "bad_request"})
-        if not set(data) <= SCHEMA.get(url.path, frozenset()):       # 화면은 보내지 않는 키 → 경계
-            self.raise_alert("schema", url.path)
+        if data is None or not set(data) <= SCHEMA.get(url.path, frozenset()):
             return _json(400, {"error": "bad_request"})
         return call.gate(url.path, data) if rule == GATE else call.post(url.path, data, rule)
 
@@ -205,9 +169,6 @@ class Core:
         s = gk.find(str(req.get("id", "")))
         if s is None or not s.wants_digest:
             return {"ok": False, "message": "그 세션이 없거나 승인을 기다리지 않습니다."}
-        if self.alerting():
-            req.pop("token", None)
-            return {"ok": False, "message": "경계 중에는 인증 앱(TOTP)으로만 승인합니다. " + SETUP_HINT}
         tok = str(req.pop("token", "")).strip()
         who = {"device": s.device_name, "ip": s.ip}
         try:
@@ -338,23 +299,12 @@ class _Call:
         return d
 
     def _state(self, s, device: checks.DeviceResult) -> Reply:
-        out = s.public(server=self.core.label, device=device.public())
-        out.update(alert=self.core.alerting(), totp_ready=self.core.totp.configured())
-        if s.step == "totp_setup":
-            out["setup_hint"] = SETUP_HINT
-        return _json(200, out, cookie=self._new(s))
-
-    def _after_pc(self, s) -> None:
-        """세 게이트를 통과한 뒤: 경계 중이면 4번째 게이트(TOTP) — 설정이 없으면 막고 안내."""
-        if self.core.alerting() and not s.totp_ok:
-            s.step = "totp" if self.core.totp.configured() else "totp_setup"
+        return _json(200, s.public(server=self.core.label, device=device.public()), cookie=self._new(s))
 
     def _enter(self, *, touch: bool = True):
         """요청마다 기기와 게이트를 다시 확인 → (세션, 기기, None) 또는 (_, _, 거절 답)."""
         s = self._session(touch=touch)
         d = self._device(s)
-        if s.step == "done":
-            self._after_pc(s)
         ok = d.ok and s.step == "done"
         return s, d, None if ok else _json(401, {"error": "gate"}, cookie=self._new(s))
 
@@ -386,9 +336,7 @@ class _Call:
             up, tt_error = c.timetable.read(count=1)["upcoming"], ""
         except apps.AppError as exc:
             up, tt_error = [], exc.message
-        al = c.control.alert()
-        return _json(200, {**base, "approval_ready": c.approval.configured(), "totp_ready": c.totp.configured(),
-                           "alert": {k: al.get(k) for k in ("reason", "count", "first_at", "last_at")} if al else None,
+        return _json(200, {**base, "approval_ready": c.approval.configured(),
                            "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
                            "timetable_error": tt_error,
@@ -401,12 +349,10 @@ class _Call:
             return no
         c, who = self.core, {"device": d.name, "ip": self.ip}
         try:
-            if rule in (APPROVED, BY_ACTION, CONTROL):
+            if rule in (APPROVED, BY_ACTION):
                 no = self._need_approval(s, d, path, data, rule)
                 if no:
                     return no
-            if path == "/api/control":
-                return self._control(s, str(data["action"]), who)
             if path.startswith("/api/approve"):
                 return self._approve(path, s, data, who)
             if path == "/api/sessions/revoke":
@@ -426,28 +372,8 @@ class _Call:
         except apps.AppError as exc:
             return _app_error(exc)
 
-    def _control(self, s, action: str, who: dict) -> Reply:
-        """통제 기능 — 여기까지 왔으면 TOTP 로 이 작업을 승인받은 것."""
-        c = self.core
-        c.audit.add("통제", detail=f"{CONTROL_ACTIONS[action]} (TOTP)", **who)
-        if action == "clear_alert":
-            c.control.clear_alert()
-            return _json(200, {"done": action})
-        if action == "revoke_all":
-            return _json(200, {"done": action, "revoked": self.gk.revoke_all()})
-        if action == "rotate":
-            c.control.raise_flag("rotate", "web totp")
-            return _json(200, {"done": action})
-        c.lockdown("manual_totp", json.dumps(who, ensure_ascii=False))
-        return _json(200, {"done": action})
-
     def _describe(self, path: str, data: dict, rule: int) -> str | None:
         """승인이 필요하면 사람이 읽을 요약, 아니면 None. 틀린 요청은 여기서 AppError(승인을 묻기 전에)."""
-        if rule == CONTROL:
-            action = data.get("action")
-            if action not in CONTROL_ACTIONS:
-                raise apps.AppError(400, "bad_value", "없는 통제 기능입니다.")
-            return "통제: " + CONTROL_ACTIONS[action]
         if rule == BY_ACTION:
             action, opts = str(data.get("action", "")), data.get("opts", {})
             self.core.alfred.validate(action, opts)
@@ -464,23 +390,13 @@ class _Call:
         if summary is None:
             return None
         digest = digest_of(path, data, sid=s.sid, device=d.name)
-        need = "totp" if rule == CONTROL or self.core.alerting() else "code"
-        if self.gk.consume(s, digest, need=need):
+        if self.gk.consume(s, digest):
             return None
         s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
-        ready = self.core.totp.configured()
-        out = {"error": "approve", "summary": summary, "check": digest[:8], "tier": need, "totp_ready": ready}
-        if need == "totp" and not ready:
-            out["setup_hint"] = SETUP_HINT
-        return _json(403, out)
+        return _json(403, {"error": "approve", "summary": summary, "check": digest[:8]})
 
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:
         gk, approval, audit, split = self.gk, self.core.approval, self.core.audit, self.core.split
-        if path == "/api/approve/totp":
-            return self._approve_totp(s, str(data.get("code", "")), who)
-        if self.core.alerting():                         # 경계 중: 승인 코드·소유자 토큰은 받지 않음
-            return _json(403, {"error": "totp_required", "totp_ready": self.core.totp.configured(),
-                               "setup_hint": SETUP_HINT})
         wait = gk.locked(self.ip, "approve")
         if wait:
             return _json(423, {"retry_after": wait})
@@ -531,52 +447,16 @@ class _Call:
         if not approval.check(s.sid, str(data.get("code", ""))):
             left, lock = gk.fail(self.ip, "approve")
             audit.add("승인 코드", ok=False, detail="잠김" if lock else "틀림", **who)
-            if lock:
-                self.core.raise_alert("approve_locked", self.ip)
             return _json(423, {"retry_after": lock}) if lock else _json(401, {"left": left})
         gk.passed(self.ip, "approve")
         gk.approve(s)
         audit.add("승인 코드", detail=f"{s.wants} 승인", **who)
         return _json(200, {"approved": gk.approved(s)})
 
-    def _check_totp(self, code: str, who: dict, what: str) -> Reply | None:
-        """TOTP 확인. 틀리면 거절 답(잠기면 경계), 맞으면 None."""
-        gk, core = self.gk, self.core
-        if not core.totp.configured():
-            return _json(409, {"error": "totp_not_set", "message": SETUP_HINT})
-        wait = gk.locked(self.ip, "totp")
-        if wait:
-            return _json(423, {"retry_after": wait})
-        if not core.totp.verify(code):
-            left, lock = gk.fail(self.ip, "totp")
-            core.audit.add(what, ok=False, detail="잠김" if lock else "틀림", **who)
-            if lock:
-                core.raise_alert("totp_locked", self.ip)
-                return _json(423, {"retry_after": lock})
-            return _json(401, {"left": left})
-        gk.passed(self.ip, "totp")
-        return None
-
-    def _approve_totp(self, s, code: str, who: dict) -> Reply:
-        if not s.wants_digest:
-            return _json(409, {"error": "nothing", "message": "승인이 필요한 작업을 먼저 누르세요."})
-        no = self._check_totp(code, who, "인증 앱 승인")
-        if no:
-            return no
-        self.gk.approve(s, tier="totp")
-        self.core.audit.add("인증 앱 승인", detail=s.wants, **who)
-        return _json(200, {"approved": self.gk.approved(s), "tier": "totp"})
-
     # -- 게이트 ---------------------------------------------------------------
     def gate_state(self) -> Reply:
         s = self._session()
         d = self._device(s, fresh=(s.step == "device"))  # 실패 뒤 '다시 확인' 은 목록을 새로 읽음
-        if s.step == "done":
-            self._after_pc(s)
-        if s.step == "totp_setup" and self.core.totp.configured():
-            s.step = "totp"                              # 그사이 서버 PC 에서 설정함
-        if s.step in ("totp", "totp_setup") and not self.core.alerting():
-            s.step = "done"                              # 그사이 경계가 풀림
         return self._state(s, d)
 
     def gate(self, path: str, data: dict) -> Reply:
@@ -589,16 +469,6 @@ class _Call:
         d = self._device(s)
         if not d.ok:
             return _json(403, {"error": "device"}, cookie=new)
-        if path == "/api/gate/totp":
-            if s.step != "totp":
-                return _json(409, {"error": "order", "step": s.step}, cookie=new)
-            no = self._check_totp(str(data.get("code", "")), {"device": d.name, "ip": self.ip}, "인증 앱 확인")
-            if no:
-                return no
-            s.totp_ok, s.step = True, "done"
-            s = gk.rotate(s)
-            audit.add("인증 앱 확인", detail="경계 중 접속", device=d.name, ip=self.ip)
-            return self._state(s, d)
         gate = "student" if path.endswith("/student") else "pc"
         if not gk.order_ok(s, gate):
             return _json(409, {"error": "order", "step": s.step}, cookie=new)
@@ -620,15 +490,13 @@ class _Call:
                       detail="잠김" if lock else "틀림")
             if lock:
                 log.warning("관리 서버 게이트 %s 잠김 %d초: %s (%s)", gate, lock, self.ip, d.name)
-                self.core.raise_alert(f"{gate}_locked", f"{self.ip} {d.name}")
                 return _json(423, {"retry_after": lock}, cookie=new)
             return _json(401, {"left": left}, cookie=new)
         gk.passed(self.ip, gate)
         gk.advance(s, gate, who=who)
         if s.step == "done":
-            self._after_pc(s)
             s = gk.rotate(s)
-            audit.add("접속", device=d.name, ip=self.ip, detail="TOTP 확인 남음" if s.step != "done" else "")
+            audit.add("접속", device=d.name, ip=self.ip)
         log.info("관리 서버 게이트 %s 통과: %s (%s)", gate, self.ip, d.name)
         return self._state(s, d)
 
@@ -648,8 +516,6 @@ def make_conn_check(host: str, port: int, expected_exe: str, *,
     def check(req: dict, peer_pid: int | None) -> str | None:
         if req.get("local") != want_local:
             return "local_mismatch"
-        if req.get("ip") == host:                      # 웹이 자기 서버에 붙어 '서버 PC' 인 척하는 길을 막음
-            return "self_ip"
         if peer_pid is None:
             return "peer_unknown"
         pid = owner(host, port, req["ip"], req["port"])

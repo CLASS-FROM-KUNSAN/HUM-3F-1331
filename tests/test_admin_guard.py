@@ -122,31 +122,16 @@ def test_conn_check_reasons():
     assert chk(good, 8) is None                                                     # 경로를 못 읽으면 잠그지 않음
 
 
-def test_forged_or_dropped_connection_is_refused_and_raises_the_alert_without_locking():
-    """연결표에 없는 IP 는 폰이 요청 중에 끊겨도 생김 → 잠그지 않고 거절 + 경계(TOTP 필요)."""
-    c = make_core(split=True, conn_check=lambda r, pid: None if r["ip"] == "100.64.0.2" else "ip_not_connected")
-    extra = {"port": 1, "local": "100.64.0.1:8765"}
-    assert c.handle(req(**extra), peer_pid=1).status == 200
-    r = c.handle(req(ip="100.64.0.3", **extra), peer_pid=1)
-    assert r.status == 503 and json.loads(r.body)["error"] == "conn"
-    assert c.control.active() is None and c.control.alert()["reason"] == "ip_not_connected"
-    assert c.handle(req(**extra), peer_pid=1).status == 200                          # 잠기지는 않음
-
-
-def test_connection_owned_by_another_process_locks():
+def test_split_core_locks_when_the_web_forges_an_ip():
     calls = []
-    c = make_core(split=True, conn_check=lambda r, pid: None if r["ip"] == "100.64.0.2" else "conn_not_web",
+    c = make_core(split=True, conn_check=lambda r, pid: None if r["ip"] == "100.64.0.2" else "ip_not_connected",
                   on_lockdown=lambda r, d: calls.append(r))
     extra = {"port": 1, "local": "100.64.0.1:8765"}
+    assert c.handle(req(**extra), peer_pid=1).status == 200
     assert c.handle(req(ip="100.64.0.3", **extra), peer_pid=1).status == 503
-    assert c.control.active()["reason"] == "conn_not_web"
+    assert c.control.active()["reason"] == "ip_not_connected"
     assert c.handle(req(**extra), peer_pid=1).status == 503                          # 잠긴 뒤에는 모두 거절
-    assert c.control.alert() is not None                                             # 잠그면 경계도(풀어도 TOTP)
-
-
-def test_web_cannot_pose_as_the_server_pc_itself():
-    chk = core.make_conn_check("100.64.0.1", 8765, "", owner=lambda *a: 42, path_of=lambda pid: "")
-    assert chk(req(ip="100.64.0.1", port=5, local="100.64.0.1:8765"), 42) == "self_ip"
+    assert c.handle(req(ip="192.168.0.5", **extra)).status == 503
 
 
 def test_split_core_needs_port_and_tailnet_ip():

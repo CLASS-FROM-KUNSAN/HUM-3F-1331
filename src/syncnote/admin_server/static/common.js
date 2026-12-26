@@ -27,38 +27,25 @@ function tickApproval(){const k=Math.max(0,Math.round((approvalEnd-Date.now())/1
   if(k)e.firstElementChild.textContent=`승인됨 — 승인한 작업 한 번만 실행됩니다(${Math.floor(k/60)}:${String(k%60).padStart(2,"0")} 안에). 다른 작업은 다시 승인합니다.`}
 setInterval(tickApproval,1000);
 
-/* 승인 창. 승인되면 true, 닫으면 false.
-   info.tier==="totp"(통제 기능·경계 중): 인증 앱(TOTP) 코드만. 설정이 없으면 서버 PC 에서 설정하라고 안내.
-   그 밖: GitHub 비공개 권고에 승인 코드를 올림(TOTP 가 설정돼 있으면 '인증 앱 코드로' 도 됨). */
-function askApproval(what,info={}){
+/* 승인 코드 창. 열리면 서버가 GitHub 취약점 보고에 코드를 올림. 승인되면 true, 닫으면 false */
+function askApproval(what){
   return new Promise(done=>{
     const d=el("dialog"),h=el("h2","","승인이 필요한 작업"),p=el("p","sub",what),f=el("div","dialog-body"),
       n=el("p","note"),nt=el("span"),link=el("a","btn btn-block","GitHub에서 코드 보기"),
       box=el("div","field"),l=el("label","","승인 코드 8자리"),i=el("input","key"),e=el("p","err"),a=el("div","dialog-acts"),
-      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인"),
-      useTotp=el("button","btn btn-block","인증 앱 코드로 승인");
+      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
     h.id="ap-h";d.setAttribute("aria-labelledby","ap-h");n.append(nt);n.setAttribute("role","status");
     i.id="ap-code";l.htmlFor=i.id;
     /* 토큰 이름은 매번 달리(같은 이름이면 GitHub 이 'Note has already been taken' 으로 막음) */
     const stamp=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14);
     make.href=`https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once-${stamp}`;make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
     link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
-    e.setAttribute("role","alert");e.hidden=true;again.type=no.type=go.type=useTotp.type="button";useTotp.hidden=!info.totp_ready;
-    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,useTotp,box,e,a);d.append(f);document.body.append(d);
-    let ok=false,byToken=false,byTotp=false,shut=false;
+    e.setAttribute("role","alert");e.hidden=true;again.type=no.type=go.type="button";
+    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,a);d.append(f);document.body.append(d);
+    let ok=false,byToken=false;
     /* 입력칸 하나를 코드용/토큰용으로 바꿔 씀 */
-    const mode=t=>{byToken=t;byTotp=false;make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
+    const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
       i.type=t?"password":"text";i.inputMode=t?"text":"numeric";i.autocomplete=t?"off":"one-time-code";i.maxLength=t?255:8;i.spellcheck=false;go.textContent=t?"토큰 확인":"승인"};
-    /* 인증 앱(TOTP) — 최고 권한. 통제 기능과 경계 중에는 이것만 */
-    const totp=(why)=>{byToken=false;byTotp=true;make.hidden=link.hidden=useTotp.hidden=again.hidden=true;box.hidden=false;
-      h.textContent=info.tier==="totp"?"인증 앱 확인이 필요한 작업":"인증 앱으로 승인";l.textContent="인증 앱 6자리 코드";
-      i.type="text";i.inputMode="numeric";i.autocomplete="one-time-code";i.maxLength=6;i.value="";go.textContent="승인";
-      say("");note(why?"warn":"info",(why||"")+"인증 앱(Google Authenticator 등)이 보여 주는 6자리 코드를 넣으세요. 같은 코드는 한 번만 쓸 수 있습니다.");
-      go.disabled=i.disabled=false;i.focus()};
-    const noTotp=(hint)=>{byTotp=false;box.hidden=true;make.hidden=link.hidden=useTotp.hidden=again.hidden=true;
-      h.textContent="인증 앱이 설정돼 있지 않습니다";
-      note("bad","이 작업은 인증 앱(TOTP)으로만 승인할 수 있습니다. "+(hint||"서버 PC 에서 setup.bat 또는 doctor.bat 을 실행해 설정하세요."));
-      go.textContent="닫기";go.disabled=false;ok=false;shut=true};
     /* 토큰으로 승인된 뒤: 서버가 그 토큰을 자동 폐기한 결과를 알림. 확인을 못 했으면 직접 지우라고 안내 */
     const revoke=r=>{
       ok=true;showApproval(r.approved);make.textContent="토큰 목록 열기";make.href="https://github.com/settings/tokens";
@@ -81,8 +68,6 @@ function askApproval(what,info={}){
       say("");i.value="";mode(false);again.disabled=go.disabled=i.disabled=true;
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
       const r=await call("/api/approve/request",{});again.disabled=false;
-      if(r.status===403&&r.data.error==="totp_required"){   /* 그사이 경계가 올라감 */
-        if(r.data.totp_ready){info.tier="totp";totp("비정상 접속이 감지돼 경계 중입니다. ")}else noTotp(r.data.setup_hint);return}
       const chk=r.data&&r.data.check?` 확인값 ${r.data.check} — GitHub에 보이는 값과 같은지 보세요.`:"";
       if(r.status===502&&r.data.console){             /* 권한 분리: 토큰은 웹으로 받지 않음 → 서버 PC 콘솔 */
         box.hidden=true;link.hidden=true;make.hidden=true;
@@ -96,17 +81,8 @@ function askApproval(what,info={}){
       link.href=r.data.url;link.hidden=false;go.disabled=i.disabled=false;i.focus();
     };
     const send=async()=>{
-      if(go.disabled)return; if(ok||shut){d.close();return}
+      if(go.disabled)return; if(ok){d.close();return}
       const code=i.value.trim();if(!code){say(byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
-      if(byTotp){
-        if(!/^[0-9]{6}$/.test(code)){say("6자리 숫자를 넣으세요.");i.focus();return}
-        go.disabled=true;const t=await call("/api/approve/totp",{code});go.disabled=false;i.value="";
-        if(t.status===200){ok=true;showApproval(t.data.approved);d.close();return}
-        if(t.status===401)say(`코드가 맞지 않거나 이미 쓴 코드입니다. ${t.data.left}번 더 틀리면 잠깁니다. 다음 코드를 기다려 넣으세요.`);
-        else if(t.status===423)say(locked(t));
-        else if(t.status===409&&t.data.error==="totp_not_set")noTotp(t.data.message);
-        else say(failText(t));
-        i.focus();return}
       go.disabled=true;if(byToken){link.hidden=true;go.textContent="확인하고 폐기하는 중…"}
       const r=await (byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";if(byToken)go.textContent="토큰 확인";
       if(r.status===200&&byToken){revoke(r.data);return}
@@ -120,17 +96,14 @@ function askApproval(what,info={}){
       i.focus();
     };
     again.addEventListener("click",ask);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());
-    useTotp.addEventListener("click",()=>totp(""));
     i.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();send()}});
     d.addEventListener("close",()=>{d.remove();done(ok)});
-    d.showModal();
-    if(info.tier==="totp"){if(info.totp_ready)totp("");else noTotp(info.setup_hint)}
-    else ask();
+    d.showModal();ask();
   });
 }
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */
 async function guarded(path,body,what){
   let r=await call(path,body);
-  if(r.status===403&&r.data.error==="approve"){if(!await askApproval(what,r.data))return null;r=await call(path,body)}
+  if(r.status===403&&r.data.error==="approve"){if(!await askApproval(what))return null;r=await call(path,body)}
   return r;
 }

@@ -1831,9 +1831,9 @@ def cmd_admin_server(args) -> int:
     from .admin_server import server
 
     cfg, layout = _load(args)
-    rc = server.run_tool(args, cfg, layout.state)
-    if rc is not None:
-        return rc
+    if getattr(args, "owner_token", False):
+        from .admin_server import console
+        return console.owner_token_cli(layout.state)
     return server.run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
 
 
@@ -3206,8 +3206,8 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("admin-server", help="상시 관리 서버(Tailscale 망 안, 3중 게이트)")
     p.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올리고 끝냄")
     p.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
-    from .admin_server.server import add_tool_args
-    add_tool_args(p)
+    p.add_argument("--owner-token", action="store_true",
+                   help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
     p.set_defaults(func=cmd_admin_server, lenient_config=True)   # 설정이 틀려도 관리 서버는 뜸
 
     p = rec.add_parser("guard", help="녹화 지킴이: 녹화 중이 아닐 때 녹화 파일을 확인하고 못 올린 것을 올림")

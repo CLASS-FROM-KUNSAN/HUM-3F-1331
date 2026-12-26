@@ -25,8 +25,6 @@ if /i not "%~1"=="--json" (
     "%PY%" -m syncnote.vbcable_fetch
     REM VC++ runtime for transcription (installs the official Microsoft package if missing).
     "%PY%" -m syncnote.vcredist
-    REM Admin server authenticator app (TOTP) = its highest authority. If missing, explain and offer setup.
-    "%PY%" -m syncnote admin-server --totp-offer
 )
 echo.
 pause

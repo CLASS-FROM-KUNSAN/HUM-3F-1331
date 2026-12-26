@@ -19,7 +19,6 @@ import time
 from pathlib import Path
 
 LOCKDOWN = "lockdown.json"
-ALERT = "alert.json"           # 경계: 있으면 들어오기·승인이 TOTP 로만. 푸는 것도 TOTP 로만
 FLAGS = ("revoke_sessions", "rotate", "unlock.request", "reinstall")
 
 # remote-ops 의 admin.* 작업 → 하는 일
@@ -72,35 +71,15 @@ class Control:
         return self._read(LOCKDOWN)
 
     def engage(self, reason: str, detail: str = "", *, by: str = "core") -> bool:
-        """잠금. 이미 잠겨 있으면 False. 잠그면 경보도 올림 — 잠금을 풀어도 TOTP 로 경계를 풀기 전까지 TOTP 가 필요."""
+        """잠금. 이미 잠겨 있으면 False."""
         if self.active() is not None:
             return False
         self._write(LOCKDOWN, {"at": int(time.time()), "reason": reason, "detail": detail[:500], "by": by})
-        self.raise_alert(f"lockdown:{reason}", detail)
         return True
 
     def release(self) -> None:
         for name in (LOCKDOWN, "unlock.request"):
             self._drop(name)
-
-    # -- 경계(비정상 접속·침해 신호) — 이때는 TOTP 를 필수로 ---------------------------
-    def alert(self) -> dict | None:
-        return self._read(ALERT)
-
-    def raise_alert(self, reason: str, detail: str = "") -> bool:
-        """경계를 올림(이미 있으면 횟수·사유만 더함). 새로 올렸으면 True. 푸는 것은 TOTP 로만(clear_alert)."""
-        now = int(time.time())
-        cur = self.alert()
-        if cur is None:
-            self._write(ALERT, {"first_at": now, "last_at": now, "reason": reason, "count": 1,
-                                "recent": [{"at": now, "reason": reason, "detail": detail[:200]}]})
-            return True
-        recent = ([*cur.get("recent", []), {"at": now, "reason": reason, "detail": detail[:200]}])[-10:]
-        self._write(ALERT, {**cur, "last_at": now, "count": int(cur.get("count", 0)) + 1, "recent": recent})
-        return False
-
-    def clear_alert(self) -> None:
-        self._drop(ALERT)
 
     # -- 명령 깃발 ----------------------------------------------------------
     def raise_flag(self, name: str, note: str = "") -> None:

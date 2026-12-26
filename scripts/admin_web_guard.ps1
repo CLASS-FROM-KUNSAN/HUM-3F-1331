@@ -9,7 +9,7 @@
 #               5. the repo folder (and -Deny folders) still deny the task SID
 #   -Lockdown   admin. lockdown.json for the admin server core, task disabled and stopped,
 #               inbound firewall rule set to Block, link\web.json (channel key) deleted
-#   -Reinstall  admin. remove + install again (admin_web_task.ps1): new Python, new task (same task SID: it comes from the name).
+#   -Reinstall  admin. remove + install again (admin_web_task.ps1): new Python, new task, new task SID.
 #               Clears the "reinstall" flag and the recorded web.py hash. Stays locked: run -Unlock next.
 #   -Unlock     admin. Only if -Check passes: task enabled, firewall back to Allow, then asks the core to
 #               unlock (unlock.request). The core checks web.py again before it really unlocks.
