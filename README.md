@@ -41,7 +41,7 @@ scripts\setup.bat
 그다음 순서대로:
 
 ```bat
-scripts\set_password.bat      REM Eclass 비밀번호 / GitHub 토큰 저장
+scripts\set_password.bat      REM Eclass 비밀번호 / GitHub 토큰 저장  (토큰 권한: docs/GITHUB_TOKENS.md)
 scripts\devices.bat           REM 오디오 장치 이름 확인 -> config.toml 에 반영
 scripts\doctor.bat            REM 환경 점검
 ```

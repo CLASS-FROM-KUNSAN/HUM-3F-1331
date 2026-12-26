@@ -56,6 +56,7 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
     관리자·그 권고에 초대된 사람만 볼 수 있음. 하려는 작업·기기·시각도 같이 적힘.
   - 10분, 한 번. 5번 틀리면 무효. 서버 PC 에는 저장하지 않음. 쓰고 나면 권고에서 지움.
   - '비공개 취약점 보고' 가 꺼져 있으면 토큰으로 켬. 켜면 **누구나** 그 저장소에 비공개 보고를 보낼 수 있게 됨.
+  - 토큰에 무엇을 켜야 하는지는 [GITHUB_TOKENS.md](GITHUB_TOKENS.md)(서버 토큰 = `repo`, 소유자 일회용 토큰 = `repo` + `workflow`).
   - 필요한 것: 공개 저장소, 관리자 계정의 토큰(classic `repo`, 또는 fine-grained 의 Repository security advisories
     쓰기 + Administration 쓰기). GitHub 에 닿지 않으면 위 작업들은 **막힌 채** 있음.
   - **코드를 못 올리면**(취약점 보고를 켤 수 없음·토큰 권한 부족 등) 저장소 소유자의 GitHub classic 토큰(`repo` +
