@@ -1,5 +1,7 @@
 """틀린 횟수 때문에 막힌 것을 한 모양으로 보고 되돌리기(서버 PC 의 admin_unlock.bat, 잠겨 있지 않을 때).
 
+관리 서버와 중계(stream/gate.py)가 같이 씁니다. 상태는 서버마다 따로이고, 확인도 서버마다 스스로 합니다.
+
 | 무엇(what) | 되돌리는 것 | 확인 |
 |---|---|---|
 | fails | 기기별·전체 틀린 횟수와 막힘(학번·PC 계정·승인·인증 앱), 경보까지 센 횟수 | 인증 앱. 없으면 학번·비밀번호 |
@@ -12,7 +14,11 @@
 
 from __future__ import annotations
 
-from .alarm import FAIL_MAX, Alarm
+from collections.abc import Callable
+
+from . import checks
+from .alarm import FAIL_MAX, SETUP_HINT, Alarm
+from .audit import Audit
 from .gate import Gatekeeper
 
 WHAT = ("fails", "alarm", "unblock")
@@ -56,3 +62,30 @@ def apply(what: list[str], alarm: Alarm, gk: Gatekeeper | None) -> None:
     if "unblock" in what:
         for b in alarm.public()["blocked"]:
             alarm.unblock(b.get("ip", ""))
+
+
+def maintain(req: dict, alarm: Alarm, gk: Gatekeeper, audit: Audit, student: Callable[[str, str], bool]) -> dict:
+    """떠 있는 서버가 할 일. 창(admin_unlock.bat)이 한 말을 믿지 않고 여기서 다시 확인함."""
+    what = req.get("what")
+    if not isinstance(what, list) or not what or not all(w in WHAT for w in what):
+        return {"ok": False, "message": "모르는 항목"}
+    wait = gk.locked(*CONSOLE)
+    if wait:
+        return {"ok": False, "message": f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요."}
+    if alarm.configured():
+        how, ok = "인증 앱", alarm.verify(str(req.pop("code", "")))
+    elif APP_ONLY & set(what):
+        return {"ok": False, "message": "인증 앱 코드로만 할 수 있습니다. " + SETUP_HINT}
+    else:
+        try:
+            how, ok = "학번·비밀번호", student(str(req.pop("id", "")), str(req.pop("password", "")))
+        except checks.NotConfigured as exc:
+            return {"ok": False, "message": str(exc)}
+    if not ok:
+        gk.fail(*CONSOLE)
+        return {"ok": False, "miss": True}
+    gk.passed(*CONSOLE)
+    words = " · ".join({"fails": "틀린 횟수", "alarm": "경보", "unblock": "기기 차단"}[w] for w in WHAT if w in what)
+    apply(what, alarm, gk)
+    audit.add("제한 초기화", detail=f"{words} · {how} · 서버 PC")
+    return {"ok": True}

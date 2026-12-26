@@ -5,7 +5,8 @@ REM  * Locked down: release it. All four must match: student id, password,
 REM    GitHub owner token (revoked right after the check) and the
 REM    authenticator app code.
 REM  * Not locked: clear wrong-password counters and waits, an alarm, or
-REM    blocked devices. Needs one app code (counters only: student id and
+REM    blocked devices, on the admin server and the live stream, all at
+REM    once or only the ones you pick. Needs one app code (counters only: student id and
 REM    password if no app is registered).
 REM  Run it from the Windows account that runs the admin server.
 REM  Nothing secret goes on the command line (it would stay in history).

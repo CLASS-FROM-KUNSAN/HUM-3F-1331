@@ -1,6 +1,6 @@
 """침해 잠금 풀기 — 서버 PC 에서 scripts\\admin_unlock.bat 으로만(python -m syncnote admin-unlock).
 
-잠겨 있지 않으면 틀린 횟수·경보·기기 차단을 되돌립니다(maintain, 항목은 limits.py). 아래는 잠겨 있을 때입니다.
+잠겨 있지 않으면 관리 서버와 중계의 틀린 횟수·경보·기기 차단을 되돌립니다(maintain, 항목은 limits.py). 아래는 잠겨 있을 때입니다.
 
 네 가지가 모두 맞아야 합니다: ① 학번 ② 비밀번호(이 PC 에 저장된 eClass 값) ③ GitHub 소유자 토큰(repo + workflow,
 확인 뒤 폐기) ④ 인증 앱 코드. ①②는 이 Windows 계정의 키링과 비교하므로 다른 계정으로 실행하면 풀 수 없습니다.
@@ -69,6 +69,44 @@ def web_guard(action: str, data_dir: Path) -> int:
                            "-Data", str(data_dir)], check=False).returncode
 
 
+NAMES = {"fails": "틀린 횟수와 막힘 지우기", "alarm": "경보 해제", "unblock": "차단한 기기 모두 풀기"}
+
+
+@dataclass
+class _Side:
+    """되돌릴 서버 하나."""
+
+    key: str
+    name: str
+    talk: Callable[[dict], dict]
+    alarm: Alarm
+    audit: Audit
+    up: bool = True
+    old: bool = False                                       # 떠 있지만 이 명령을 모르는 예전 판
+    view: dict = field(default_factory=dict)
+
+    def look(self) -> None:
+        try:
+            self.view = self.talk({"op": "limits"})
+            self.old = not self.view.get("ok") or "fails" not in self.view
+        except ConnectionError:
+            self.view, self.up = limits.view(self.alarm, None), False
+
+    def do(self, req: dict, what: list[str], detail: str) -> dict:
+        if self.up:
+            try:
+                return self.talk(req)
+            except ConnectionError as exc:
+                return {"ok": False, "message": str(exc)}
+            finally:
+                req.clear()
+        if not self.alarm.verify(req.pop("code", "")):        # 꺼져 있으면 디스크의 경보·차단만(인증 앱 전용)
+            return {"ok": False, "miss": True}
+        limits.apply(what, self.alarm, None)
+        self.audit.add("제한 초기화", detail=detail)
+        return {"ok": True}
+
+
 @dataclass
 class Unlocker:
     state: Path
@@ -91,6 +129,7 @@ class Unlocker:
     pepper: Callable[[], str] = recovery._pepper
     save_pepper: Callable[[str], None] = recovery._save_pepper
     talk: Callable[[dict], dict] | None = None                # 떠 있는 본체에 명령(console.ask)
+    talk_stream: Callable[[dict], dict] | None = None         # 떠 있는 중계에 명령
     control: Control = field(init=False)
     alarm: Alarm = field(init=False)
     audit: Audit = field(init=False)
@@ -108,6 +147,7 @@ class Unlocker:
         self.tries = Tries(d / "unlock_tries.json", self.now)
         self.rec = recovery.Recovery(self.state, pepper=self.pepper, save_pepper=self.save_pepper, now=self.now)
         self.talk = self.talk or (lambda req: console.ask(self.state, req))
+        self.talk_stream = self.talk_stream or (lambda req: console.ask(self.state, req, server="stream"))
 
     def _notify(self, kind: str, text: str) -> None:
         if self.notify is None:
@@ -129,73 +169,85 @@ class Unlocker:
         return 1
 
     # -- 잠겨 있지 않을 때 --------------------------------------------------------
-    def maintain(self) -> int:
-        """틀린 횟수 · 경보 · 기기 차단 되돌리기. 횟수는 본체 메모리에 있어 본체에 시키고, 본체가 코드를 직접 확인함."""
+    def _sides(self, only: str = "") -> list[_Side]:
+        """관리 서버와 중계. 떠 있으면 그 서버에 묻고, 꺼져 있으면 디스크에 남은 경보·차단만."""
+        from ..stream.gate import StreamAlarm, folder
+
+        out = [_Side("admin", "관리 서버", self.talk, self.alarm, self.audit),
+               _Side("stream", "중계", self.talk_stream, StreamAlarm(self.state, secret=self.secret, now=self.now),
+                     Audit(folder(self.state) / "audit.jsonl", now=self.now))]
+        out = [s for s in out if not only or s.key == only]
+        for s in out:
+            s.look()
+        return out
+
+    def maintain(self, only: str = "") -> int:
+        """틀린 횟수 · 경보 · 기기 차단 되돌리기. 두 서버의 것을 함께 보여 주고, 고른 것만 코드 하나로 되돌림."""
         say, title = self.say, "제한 초기화"
-        try:
-            got = self.talk({"op": "limits"})
-            up = True
-        except ConnectionError:
-            got, up = {"ok": True, **limits.view(self.alarm, None)}, False
-        if not got.get("ok") or "fails" not in got:
-            say("떠 있는 관리 서버가 예전 판이라 할 수 없습니다. 관리 서버를 다시 켠 뒤 하세요.")
-            return 1
-        if not up:
-            say("관리 서버가 꺼져 있습니다. 틀린 횟수는 켤 때 0 부터라 되돌릴 것이 없습니다.")
-        can, text = limits.todo(got), limits.lines(got)
+        sides = self._sides(only)
+        for s in sides:
+            if s.old:
+                say(f"떠 있는 {s.name}가 예전 판이라 할 수 없습니다. 다시 켠 뒤 하세요.")
+            elif not s.up:
+                say(f"{s.name}: 꺼져 있습니다. 틀린 횟수는 켤 때 0 부터라 되돌릴 것이 없습니다.")
+        can = [(s, w) for s in sides if not s.old for w in limits.todo(s.view)]
         if not can:
-            say("관리 서버는 잠겨 있지 않고, 되돌릴 것도 없습니다.")
+            if any(s.old for s in sides):
+                return 1
+            say(("관리 서버는 잠겨 있지 않고, " if not only else "") + "되돌릴 것도 없습니다.")
             return 0
-        names = {"fails": "틀린 횟수와 막힘 지우기", "alarm": "경보 해제", "unblock": "차단한 기기 모두 풀기"}
-        say("관리 서버는 잠겨 있지 않습니다. 되돌릴 수 있는 것:")
-        for n, w in enumerate(can, 1):
-            say(f"  {n}. {names[w]}")
-            for line in text[w]:
+        say(("관리 서버는 잠겨 있지 않습니다. " if not only else "") + "되돌릴 수 있는 것:")
+        for n, (s, w) in enumerate(can, 1):
+            say(f"  {n}. [{s.name}] {NAMES[w]}")
+            for line in limits.lines(s.view)[w]:
                 say(f"       {line}")
-        raw = norm_code(self.ask("번호(여러 개는 1,2 처럼, 그만두려면 Enter): "))
+        if len(can) > 1:
+            say("  0. 모두")
+        raw = norm_code(self.ask("번호(여러 개는 1,2 처럼" + (", 모두는 0" if len(can) > 1 else "") + ", 그만두려면 Enter): "))
         if not raw:
             return 0
-        picks = raw.split(",")
-        if not all(x.isascii() and x.isdecimal() and 1 <= int(x) <= len(can) for x in picks):
+        picks = {int(x) if x.isascii() and x.isdecimal() else -1 for x in raw.split(",")}
+        if picks == {0} and len(can) > 1:
+            picks = set(range(1, len(can) + 1))
+        if not picks <= set(range(1, len(can) + 1)):
             say("번호가 맞지 않습니다. 아무것도 바꾸지 않았습니다.")
             return 1
-        what = [w for n, w in enumerate(can, 1) if str(n) in {str(int(x)) for x in picks}]
+        chosen = [c for n, c in enumerate(can, 1) if n in picks]
         stop = self.tries.blocked()
         if stop:
             say(stop)
             return 1
-        req: dict = {"op": "maintain", "what": what}
-        if got["totp"]:
+        req: dict = {"op": "maintain"}
+        if self.alarm.configured():
             proof = "인증 앱 코드"
             req["code"] = norm_code(self.ask("인증 앱 6자리 코드: "))
-        elif limits.APP_ONLY & set(what):
+        elif limits.APP_ONLY & {w for _, w in chosen}:
             say("경보 해제와 기기 차단 풀기는 인증 앱 코드로만 할 수 있습니다. " + SETUP_HINT)
             return 1
         else:
             proof = "학번·비밀번호"
             req["id"], req["password"] = norm_id(self.ask("학번: ")), norm_password(self.hidden("비밀번호: "))
-        if up:
-            try:
-                r = self.talk(req)
-            except ConnectionError as exc:
-                say(str(exc))
-                return 1
-            finally:
-                req.clear()
-        elif self.alarm.verify(req["code"]):                 # 본체가 꺼져 있으면 디스크의 경보·차단만
-            limits.apply(what, self.alarm, None)
-            self.audit.add(title, detail=f"{' · '.join(names[w] for w in what)} · {proof} · 서버 PC")
-            r = {"ok": True}
-        else:
-            r = {"ok": False, "miss": True}
-        if not r.get("ok"):
-            if r.get("miss"):
-                return self._miss(proof, title)
-            say(str(r.get("message", "본체가 거절했습니다.")))
-            return 1
+        # 코드 하나를 두 서버가 따로 확인함. 중계는 관리 서버에서 이미 쓴 코드를 받지 않으므로 중계부터
+        done: list[str] = []
+        try:
+            for s in sorted(sides, key=lambda s: s.key != "stream"):
+                what = [w for c, w in chosen if c is s]
+                if not what:
+                    continue
+                r = s.do({**req, "what": what}, what, f"{' · '.join(NAMES[w] for w in what)} · {proof} · 서버 PC")
+                if not r.get("ok"):
+                    if done:
+                        say("여기까지는 되돌렸습니다: " + ", ".join(done) + f". {s.name}는 그대로입니다.")
+                    if r.get("miss"):
+                        return self._miss(proof, title)
+                    say(f"{s.name}: {r.get('message', '서버가 거절했습니다.')}")
+                    return 1
+                done += [f"[{s.name}] {NAMES[w]}" for w in what]
+        finally:
+            req.clear()
         self.tries.reset()
-        say("되돌렸습니다: " + ", ".join(names[w] for w in what))
-        if "fails" in what and any(f["gate"] == "pc" for f in got["fails"]):
+        say("되돌렸습니다: " + ", ".join(done))
+        if any(w == "fails" and any(f["gate"] == "pc" for f in s.view["fails"]) for s, w in chosen):
             say("Windows 가 계정을 따로 잠갔을 수 있습니다. 맞는 비밀번호도 안 되면 10분쯤 뒤에 다시 하세요.")
         return 0
 
@@ -206,6 +258,11 @@ class Unlocker:
                 say("관리 서버가 잠겨 있지 않습니다. 폰을 잃어버렸으면 scripts\\admin_totp_reset.bat 을 실행하세요.")
                 return 1
             return self.maintain()
+        if (not new_app and any(limits.todo(x.view) for x in self._sides("stream") if not x.old)
+                and enroll.yes(self.ask, "관리 서버가 잠겨 있고, 중계에도 되돌릴 것이 있습니다. 중계부터 되돌릴까요?")):
+            rc = self.maintain("stream")
+            say("관리 서버는 아직 잠겨 있습니다. 풀려면 이 스크립트를 다시 실행하세요.")
+            return rc
         say(f"관리 서버가 잠겨 있습니다. 사유: {lock.get('reason')}")
         if lock.get("detail"):
             say(f"  {str(lock['detail'])[:300]}")

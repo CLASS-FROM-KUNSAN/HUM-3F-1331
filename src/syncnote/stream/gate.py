@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..admin_server import alarm as AL
-from ..admin_server import checks, totp
+from ..admin_server import checks, limits, totp
 from ..admin_server.audit import Audit
 from ..admin_server.gate import Gatekeeper, Session
 from ..admin_server.local import norm_code, norm_id, norm_password
@@ -172,7 +172,7 @@ class Gate:
 
     @staticmethod
     def _wait(sec: int) -> str:
-        return f"여러 번 틀려 막혀 있습니다. {(sec + 59) // 60}분 뒤에 다시 하세요."
+        return f"여러 번 틀려 막혀 있습니다. {(sec + 59) // 60}분 뒤에 다시 하거나, 송출하는 PC 에서 scripts\\admin_unlock.bat 을 실행해 푸세요."
 
     # -- 단계 하나 ------------------------------------------------------------------
     def submit(self, step: str, ticket: str, ip: str, name: str, secret: str) -> View:
@@ -227,6 +227,15 @@ class Gate:
             self.alarm.clear()
             self.audit.add("경보 해제", detail="인증 앱", ip=ip)
             return ""
+
+    def console(self, req: dict) -> dict:
+        """서버 PC 의 admin_unlock.bat 이 시키는 것. 확인은 여기서 스스로 함. 웹으로는 닿지 않음."""
+        if req.get("op") == "limits":
+            return {"ok": True, **limits.view(self.alarm, self.keeper)}
+        if req.get("op") == "maintain":
+            with self._busy:
+                return limits.maintain(req, self.alarm, self.keeper, self.audit, self._student)
+        return {"ok": False, "message": "모르는 명령"}
 
     def logout(self, ticket: str, ip: str) -> None:
         if self.keeper.has(ticket):

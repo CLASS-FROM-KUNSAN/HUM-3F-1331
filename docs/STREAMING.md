@@ -66,12 +66,13 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 | | 중계 | 관리 서버 |
 |---|---|---|
 | 접속·쿠키 | 따로. 한쪽에 들어가 있어도 다른 쪽은 처음부터 | |
-| 틀린 횟수 | 따로. 메모리에 있어 송출을 다시 켜면 지워짐 | 따로. `admin_unlock.bat` 으로 되돌림 |
+| 틀린 횟수 | 따로. `admin_unlock.bat` 으로 되돌림. 송출을 다시 켜도 지워짐 | 따로. `admin_unlock.bat` 으로 되돌림 |
 | 경보·활동 기록 | `state/stream/` | `state/admin_server/` |
 | 끄기·침해 잠금 | 서로 영향 없음 | 서로 영향 없음 |
 | 허용 기기 | `[stream] allowed_devices` | `[admin_server] allowed_devices` |
 
-- 경보 끄기: 게이트를 다 지난 재생 페이지에서 **새** 인증 앱 코드. 송출을 다시 켜도 경보는 남습니다.
+- 경보 끄기: 게이트를 다 지난 재생 페이지에서 **새** 인증 앱 코드, 또는 이 PC 에서 `scripts\admin_unlock.bat`(관리 서버 것과
+  함께, 또는 중계만). 송출을 다시 켜도 경보는 남습니다.
 - 인증 앱은 둘이 같이 씁니다. 관리 서버에서 이미 쓴 코드는 중계에서 받지 않습니다.
 - 듣는 중에도 5초마다 기기와 경보를 다시 봅니다. **나가기**를 누르면 그 접속의 소리와 화면이 바로 끊깁니다.
 - 비밀번호·코드·입력한 학번은 로그, 활동 기록, 이슈 어디에도 남지 않습니다. public 이슈에는 tailnet 이름(대개 이메일)과
@@ -335,7 +336,7 @@ python -m syncnote stream schedule --show   # 송출할 수업만 보기
 | direct 모드인데 다른 기기에서 안 열림 | Windows 방화벽에서 Python 의 개인/공용 네트워크 허용 |
 | 주소가 안 열리거나 "망 밖에서 들어온 접속" | 듣는 기기의 Tailscale 이 꺼졌거나 다른 계정 |
 | 게이트 화면에 "저장돼 있지 않아" | `scripts\set_password.bat` 으로 학번·비밀번호 저장. 송출을 다시 켤 필요 없음 |
-| "막혀 있습니다" | 화면에 나온 시간 뒤에 다시 |
+| "막혀 있습니다" | 화면에 나온 시간 뒤에 다시, 또는 이 PC 에서 `scripts\admin_unlock.bat` |
 | "인증 앱 코드가 필요한데 등록되지 않았습니다" | 경보 중. `scripts\doctor.bat` 으로 등록하면 바로 쓸 수 있음 |
 | 화면만 안 나옴 | 로그의 "화면 중계가 끊겨". 화면 잠금 중이거나 `monitor` 번호·`window_title` 이 틀림 |
 | 링크는 열리는데 무음 | `source`/`device` 확인 (`python -m syncnote devices`) |

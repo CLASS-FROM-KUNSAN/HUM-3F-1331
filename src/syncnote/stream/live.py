@@ -26,7 +26,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from ..admin_server import checks
+from ..admin_server import checks, console
 from ..logging_setup import get as get_logger
 from ..recorder import schedule as sched
 from . import capture, gate, hub, notify, screen, tailnet
@@ -256,6 +256,7 @@ class Session:
     _segment_started: float = 0.0
     _notifier: notify.IssueNotifier | None = None
     _gate: gate.Gate | None = None
+    _console: console.Console | None = None
     _screen: screen.Screen | None = None
 
     # -- 부품 ---------------------------------------------------------
@@ -270,7 +271,14 @@ class Session:
         # Tailscale 없이 이 PC 에서만 열었을 때(--no-tailscale)는 이 PC 자신만 기기로 인정
         here = None if s.ts_enabled else (
             lambda ip: checks.DeviceResult(ip in ("127.0.0.1", "::1"), ip, "이 PC", "not_tailnet"))
-        return gate.Gate(state=self.state, allowed=s.allowed_devices, device_check=here, on_alarm=self.on_alarm)
+        g = gate.Gate(state=self.state, allowed=s.allowed_devices, device_check=here, on_alarm=self.on_alarm)
+        if self.state is not None:
+            try:                                 # admin_unlock.bat 이 틀린 횟수·경보를 되돌리는 길. 못 열어도 송출은 계속
+                self._console = console.Console(g.console, self.state, "stream")
+                self._console.start()
+            except OSError as exc:
+                log.warning("서버 PC 콘솔 통로를 열지 못했습니다(admin_unlock.bat 으로 틀린 횟수를 되돌릴 수 없음): %s", exc)
+        return g
 
     def _local_port(self) -> int:
         return self.settings.ic_port if self.settings.server == "icecast" else self.settings.port
@@ -780,6 +788,8 @@ class Session:
             self._hub.close()
         if self._screen is not None:
             self._screen.close()
+        if self._console is not None:
+            self._console.close()
         if self._server is not None:
             try:
                 self._server.shutdown()

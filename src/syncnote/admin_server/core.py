@@ -237,31 +237,9 @@ class Core:
 
     def _maintain(self, req: dict) -> dict:
         """틀린 횟수·경보·기기 차단 되돌리기(admin_unlock.bat). 창이 한 말을 믿지 않고 여기서 다시 확인함."""
-        a, gk, audit, what = self.alarm, self.gatekeeper, self.audit, req.get("what")
-        if not isinstance(what, list) or not what or not all(w in limits.WHAT for w in what):
-            return {"ok": False, "message": "모르는 항목"}
         if self.control.active() is not None:
             return {"ok": False, "message": "그사이 관리 서버가 잠겼습니다. 다시 실행해 잠금부터 푸세요."}
-        wait = gk.locked(*limits.CONSOLE)
-        if wait:
-            return {"ok": False, "message": f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요."}
-        if a.configured():
-            how, ok = "인증 앱", a.verify(str(req.pop("code", "")))
-        elif limits.APP_ONLY & set(what):
-            return {"ok": False, "message": "인증 앱 코드로만 할 수 있습니다. " + AL.SETUP_HINT}
-        else:
-            try:
-                how, ok = "학번·비밀번호", self.student_check(str(req.pop("id", "")), str(req.pop("password", "")))
-            except checks.NotConfigured as exc:
-                return {"ok": False, "message": str(exc)}
-        words = " · ".join({"fails": "틀린 횟수", "alarm": "경보", "unblock": "기기 차단"}[w] for w in limits.WHAT if w in what)
-        if not ok:
-            gk.fail(*limits.CONSOLE)
-            return {"ok": False, "miss": True}
-        gk.passed(*limits.CONSOLE)
-        limits.apply(what, a, gk)
-        audit.add("제한 초기화", detail=f"{words} · {how} · 서버 PC")
-        return {"ok": True}
+        return limits.maintain(req, self.alarm, self.gatekeeper, self.audit, self.student_check)
 
 
 # ---------------------------------------------------------------------------
