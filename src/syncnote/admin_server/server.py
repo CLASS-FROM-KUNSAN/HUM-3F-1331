@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 import socket
 import ssl
 import threading
@@ -62,6 +63,24 @@ def _cert(dns_name: str, d: Path) -> bool:
         return False
 
 
+_REPO = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?/(?!\.{1,2}$)[A-Za-z0-9._-]+")
+
+
+def admin_repo(cfg) -> tuple[str, str]:
+    """승인 코드·소유자 확인·접속 링크에 쓰는 저장소. [admin_server] repo, 비우면 [github] owner/repo.
+
+    적었는데 모양이 틀리면 [github] 로 넘어가지 않고 ("", "") — 이 저장소의 관리자가 승인하는 사람이라,
+    오타 때문에 다른 저장소의 관리자가 승인하게 되면 안 됩니다."""
+    spec = str(cfg.get("admin_server.repo", "") or "").strip()
+    if not spec:
+        return str(cfg.get("github.owner", "") or "").strip(), str(cfg.get("github.repo", "") or "").strip()
+    if not _REPO.fullmatch(spec):
+        log.error("config.toml 의 [admin_server] repo 는 \"소유자/저장소\" 모양이어야 합니다 — 고칠 때까지 위험한 작업은 막힙니다")
+        return "", ""
+    owner, repo = spec.split("/")
+    return owner, repo
+
+
 def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     """설정대로 서버를 열고 계속 둠(작업 스케줄러가 띄움). 꺼져 있으면 0 으로 끝."""
     from ..paths import Layout
@@ -73,7 +92,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         return 0
     port = int(ac.get("port", 8765))
     want_https = bool(ac.get("https", False))
-    owner, repo = str(cfg.get("github.owner", "") or ""), str(cfg.get("github.repo", "") or "")
+    owner, repo = admin_repo(cfg)
     devices = checks.DeviceList()
     allowed = list(ac.get("allowed_devices", []) or [])
     warned = False
@@ -112,7 +131,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     forget_old_key()
     approval = ReportCode(owner, repo)
     if not approval.configured():
-        log.warning("[github] owner/repo 가 비어 있어 승인 코드를 보낼 수 없습니다 — 위험한 작업은 막힙니다")
+        log.warning("[admin_server] repo 와 [github] owner/repo 로 정한 저장소가 없어 승인 코드를 보낼 수 없습니다 — 위험한 작업은 막힙니다")
     state = Layout(cfg.data_dir).state
     control = Control(state)
     gk = Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60)

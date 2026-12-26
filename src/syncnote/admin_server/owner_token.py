@@ -149,7 +149,7 @@ def verify(token: str, owner: str, repo: str, *, http: Callable[[str, str], tupl
     if code1 != 200:
         raise TokenError(f"GitHub이 토큰 주인을 알려 주지 않았습니다({code1}). 잠시 뒤 다시 시도하세요.", counts=False)
     if code2 != 200:
-        raise TokenError(f"이 토큰으로 {owner}/{repo} 저장소를 찾을 수 없습니다. config.toml 의 [github] owner 와 repo, "
+        raise TokenError(f"이 토큰으로 {owner}/{repo} 저장소를 찾을 수 없습니다. config.toml 의 [admin_server] repo, "
                          "토큰을 만든 계정을 확인하세요.", alive=True)
     lacks = NEED - (_scopes(head1) & _scopes(head2))
     if lacks:

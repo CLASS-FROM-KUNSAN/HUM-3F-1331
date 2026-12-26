@@ -308,6 +308,26 @@ def test_publish_only_patches_when_changed():
     assert link.server_url("100.64.0.1", 8765, https=True, dns_name="pc.tail0.ts.net") == "https://pc.tail0.ts.net:8765"
 
 
+@pytest.mark.parametrize(("spec", "want"), [
+    ("", ("me", "uploads")), ("  ", ("me", "uploads")), ("org/admin.repo-1", ("org", "admin.repo-1")),
+    ("uploads", ("", "")), ("a/b/c", ("", "")), ("a/", ("", "")), ("a/..", ("", "")), ("a/b?x", ("", "")),
+    ("https://github.com/a/b", ("", "")),
+])
+def test_admin_repo_is_its_own_setting_and_never_falls_back_on_a_typo(spec, want):
+    from syncnote.admin_server.server import admin_repo
+    d = {"github.owner": "me", "github.repo": "uploads", "admin_server.repo": spec}
+    assert admin_repo(d) == want
+
+
+def test_no_repository_name_is_written_in_the_admin_server_code():
+    from pathlib import Path
+
+    from syncnote.admin_server import server
+    for f in Path(server.__file__).parent.rglob("*"):
+        if f.suffix in (".py", ".js", ".html"):
+            assert "seongbin45" not in f.read_text(encoding="utf-8").lower(), f.name
+
+
 def test_disabled_server_exits_quietly():
     from syncnote.admin_server import server
 

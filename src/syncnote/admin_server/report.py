@@ -1,6 +1,6 @@
 """승인 코드 — 위험한 작업 앞에서 물을 8자리 일회용 코드를 GitHub '취약점 보고'(비공개 보안 권고)로 보냄.
 
-config.toml 의 [github] owner/repo 에 비공개 보안 권고 하나를 두고, 요청할 때마다 그 설명을 새 코드로 바꿉니다.
+config.toml 의 [admin_server] repo(비우면 [github] owner/repo)에 비공개 보안 권고 하나를 두고, 요청할 때마다 그 설명을 새 코드로 바꿉니다.
 권고는 게시하기 전까지 저장소 관리자·보안 관리자와 그 권고에 초대된 사람만 볼 수 있습니다.
 
 - 코드는 올리는 모양 그대로(숫자 8자리)이고, 입력도 그대로 비교합니다. 따로 다듬는 단계가 없습니다.
@@ -191,7 +191,7 @@ class ReportCode:
     def send(self, key: str, *, what: str, device: str, ip: str) -> dict:
         """새 코드를 올리고 {url, expires_in}. 실패하면 ReportError(코드는 생기지 않음)."""
         if not self.configured():
-            raise ReportError("config.toml 의 [github] owner 와 repo 가 비어 있습니다.")
+            raise ReportError("config.toml 의 [admin_server] repo 가 비었거나 잘못됐습니다. \"소유자/저장소\" 로 적으세요.")
         with self._net:
             with self._lock:
                 p = self._live(key)
