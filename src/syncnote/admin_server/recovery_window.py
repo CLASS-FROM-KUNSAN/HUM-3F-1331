@@ -11,7 +11,7 @@ import os
 import sys
 
 from . import recovery
-from .questions import Book, draw
+from .questions import THEMES, Book, draw
 
 
 class Unavailable(RuntimeError):
@@ -208,7 +208,7 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             self.no_wheel, self.rows = NoWheel(self), []
             outer, self.box = _frame(self, "보안 질문 정하기", (
                 f"폰을 잃어버렸을 때 인증 앱을 지우는 데 씁니다. {recovery.LEAST}개 이상 정해야 등록할 수 있고, 지울 때는 모두 맞아야 합니다.\n"
-                "남에게 말한 적 없는 답을 짧은 단어로 넣으세요. 띄어쓰기와 문장부호는 나중에 달라도 됩니다."))
+                "남에게 말한 적 없는 답을 짧은 단어로 넣으세요. 사람에 대한 질문은 그 사람도 답을 압니다. 띄어쓰기와 문장부호는 나중에 달라도 됩니다."))
             self.mine, self.add_btn = QLineEdit(), QPushButton("목록에 추가")
             self.mine.setMaxLength(120)
             self.mine.setPlaceholderText("내 질문 쓰기 (예: 첫 자취방에서 본 벌레는?)")
@@ -236,6 +236,17 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             acts.addWidget(no)
             acts.addWidget(self.ok)
             outer.addLayout(acts)
+            self.theme = QComboBox()
+            self.theme.addItem("모든 주제", "")
+            for name, qs in THEMES.items():
+                self.theme.addItem(f"{name} ({len(qs)})", name)
+            self.theme.setAccessibleName("질문 주제")
+            self.theme.installEventFilter(self.no_wheel)
+            self.theme.currentIndexChanged.connect(self.refill)
+            pick = QHBoxLayout()
+            pick.addWidget(QLabel("주제"))
+            pick.addWidget(self.theme, 1)
+            outer.insertLayout(4, pick)
             self.count()
             for q in draw(recovery.LEAST):                          # 처음부터 무작위로 뽑아 둠
                 self.add_row(question=q)
@@ -243,17 +254,25 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
 
         def count(self) -> None:
             own = len(book.own())
-            self.note.setText(f"고를 수 있는 질문 {len(book.all())}개" + (f" · 내 질문 {own}개" if own else ""))
+            self.note.setText(f"고를 수 있는 질문 {len(book.all(self.theme.currentData()))}개" + (f" · 내 질문 {own}개" if own else ""))
+
+        def refill(self, _index: int = 0) -> None:
+            """펼침 목록만 바꿈. 이미 고른 질문과 쓰던 답은 그대로."""
+            items = book.all(self.theme.currentData())
+            for r in self.rows:
+                r.fill(items)
+            self.count()
 
         def fresh(self, n: int) -> list[str]:
             used = {r.question() for r in self.rows}
-            return draw(n, [q for q in book.all() if q not in used])
+            pool = [q for q in book.all(self.theme.currentData()) if q not in used]
+            return draw(n, pool)
 
         def add_row(self, _checked: bool = False, *, question: str = "") -> None:
             if len(self.rows) >= recovery.MOST:
                 return
             r = Row(self)
-            r.fill(book.all())
+            r.fill(book.all(self.theme.currentData()))
             r.set_question(question or self.fresh(1)[0])
             self.rows.append(r)
             self.box.insertWidget(self.box.count() - 1, r)
@@ -279,10 +298,7 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
                 self.note.setText(why)
                 return
             self.mine.clear()
-            items = book.all()
-            for r in self.rows:
-                r.fill(items)
-            self.count()
+            self.refill()
             self.note.setText(f"추가했습니다. 이제 모든 칸에서 고를 수 있습니다. {self.note.text()}")
 
         def submit(self) -> None:
