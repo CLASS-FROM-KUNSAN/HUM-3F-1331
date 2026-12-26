@@ -53,7 +53,7 @@ W6 은 웹이 입력을 받는 한 **원리상 막을 수 없다**. 아래 설�
 - 웹 프로세스는 방화벽 때문에 tailnet 으로 **밖으로 나가는 연결을 만들 수 없다**(`admin_web_task.ps1` 의 나가기
   차단 규칙이 100.64.0.0/10 를 포함). 그래서 연결표에 있는 원격 주소는 진짜 기기가 들어온 것뿐이다.
 - 정규형: `ipaddress` 로 파싱 → IPv4-mapped 는 IPv4 로, 영역 표시(`%eth0`) 제거, tailnet 범위 밖이면 거부.
-- 연결표에 없으면 `Reject("ip_not_connected", high)`. 공격자는 실제로 접속 중인 기기의 IP 만 쓸 수 있다.
+- 연결표에 없으면 그 요청만 거절(폰이 요청 중에 끊겨도 생기므로 잠그지 않음). 10분에 20번이면 경보. 공격자는 실제로 접속 중인 기기의 IP 만 쓸 수 있다.
 
 ### 2.2 요청 모양: 한 가지 정규형만 통과
 
@@ -104,7 +104,7 @@ high 거부가 생기지 않는다. high 는 곧 '웹 프로세스가 바뀌었�
 | `-Check` | ① `Program Files\sync-note-web\web.py` 해시 = 레포 `web.py` 해시 ② 그 폴더·`.python` 의 ACL 에 LOCAL SERVICE·작업 SID 쓰기 권한 없음 ③ 작업 `AdminWeb` 의 XML(계정 S-1-5-19, 권한 1개, 실행 파일·인자)이 설치 때와 같음 ④ 방화벽 두 규칙이 그대로 ⑤ 레포·데이터 폴더의 거부 ACE 가 그대로. 하나라도 다르면 0 이 아닌 코드 |
 | `-Lockdown` | 웹 작업 정지·사용 안 함, 방화벽 들어오기 규칙을 '차단'으로, `link\web.json` 삭제(열쇠 폐기), 본체에 잠금 표시 파일 |
 | `-Reinstall` | 폴더 통째로 지우고 새로 설치(새 Python, 새 작업 → **새 작업 SID**), 열쇠 새로. 예전 SID 의 거부 ACE 정리 |
-| `-Unlock` | `-Check` 가 통과할 때만 잠금 해제 |
+| `-Unlock` | `-Check` 가 통과할 때만 웹 쪽을 다시 켬. **잠금은 풀지 않음**(`admin_unlock.bat` 이 부름) |
 
 같은 검사를 본체가 **15분마다**, 그리고 통로 연결마다 가벼운 것(①·연결 PID 의 실행 파일 경로·명령줄)만 한다.
 연결한 상대 PID 는 2.1 의 연결표로 알 수 있다 — 웹 작업의 `python.exe -I -B "...\web.py" "...\link"` 가 아니면 거부(high).
@@ -131,7 +131,7 @@ low 거부는 잠그지 않고 활동 기록·하루 요약으로만.
 | op | 효과 |
 |---|---|
 | `admin.lockdown` | 4.1 과 같음 |
-| `admin.unlock` | 본체가 `-Check` 와 같은 검사를 통과할 때만 |
+| `admin.unlock` | 하지 않음. 서버 PC 의 `scripts\admin_unlock.bat` 으로만(학번·비밀번호·GitHub 토큰·인증 앱) |
 | `admin.revoke_sessions` | 세션 전부 끊기 |
 | `admin.rotate` | 통로 열쇠·승인 코드 권고 새로 |
 | `admin.reinstall_web` | 사용자가 다음에 로그온했을 때 `-Reinstall` 을 UAC 로 묻게 예약(원격으로 관리자 권한을 얻지는 않음) |
@@ -143,7 +143,7 @@ low 거부는 잠그지 않고 활동 기록·하루 요약으로만.
 
 1. 폰에서 remote-ops 로 `admin.lockdown` (또는 경보를 받으면 이미 잠겨 있음)
 2. 학번 비밀번호·Windows 계정 비밀번호 바꾸기, 승인 코드 권고 확인, 의심되면 서버 GitHub 토큰도 새로
-3. 서버 PC 에서 `admin_web_guard.ps1 -Reinstall` → `-Check` → `-Unlock`
+3. 서버 PC 에서 `admin_web_guard.ps1 -Reinstall` → `scripts\admin_unlock.bat`
 
 ---
 

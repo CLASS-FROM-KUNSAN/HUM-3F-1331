@@ -73,8 +73,8 @@ PC가 받아 실행하고, 결과(각 단계의 종료 코드·출력)를 그 �
 | 관리 서버(git 아님, 녹화 중에도) | `admin.lockdown` `admin.unlock` `admin.revoke_sessions` `admin.rotate` `admin.reinstall_web` |
 
 관리 서버 작업은 관리 서버 웹 쪽이 뚫렸을 때 **웹을 거치지 않고** 통제하는 길입니다. 파일 깃발만 남기고
-(`<데이터>/state/admin_server/control/`) 실제 일은 관리 서버 본체가 5초 안에 합니다. `admin.unlock` 은 본체가
-무결성 검사(설치된 웹 파일 = 레포의 것)를 통과해야 풀고, `admin.reinstall_web` 은 잠근 채로 서버 PC 에서
+(`<데이터>/state/admin_server/control/`) 실제 일은 관리 서버 본체가 5초 안에 합니다. `admin.unlock` 은
+풀지 않고 안내만 합니다 — 잠금은 서버 PC 의 `scripts\admin_unlock.bat` 으로만 풉니다. `admin.reinstall_web` 은 잠근 채로 서버 PC 에서
 `scripts\admin_web_guard.ps1 -Reinstall` 을 기다립니다(원격으로 관리자 권한을 얻지는 않음).
 자세히: [ADMIN_COMPROMISE.md](ADMIN_COMPROMISE.md).
 

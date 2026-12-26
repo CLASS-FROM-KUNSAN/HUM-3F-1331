@@ -38,6 +38,8 @@ SLOTS: dict[str, Slot] = {
     # 예외를 던져, 폴링마다 트레이스백이 쌓이고 서명 검증이 전혀 안 됐습니다(#103 회귀).
     "remote_ops": Slot("remote_ops_secret", "SYNCNOTE_REMOTE_OPS_SECRET",
                        "원격 작업 서명 검증용 공유 비밀(HMAC)"),
+    # 직접 적지 말고 python -m syncnote admin-totp 로 등록(앱에 들어갔는지 확인한 뒤 저장)
+    "admin_totp": Slot("admin_totp_secret", "SYNCNOTE_ADMIN_TOTP", "관리 서버 인증 앱(TOTP) 비밀값"),
 }
 
 
@@ -89,6 +91,11 @@ def get(slot_name: str, required: bool = True) -> str | None:
             f"  또는 환경변수 {slot.env} 를 설정하세요."
         )
     return None
+
+
+def put(slot_name: str, value: str) -> None:
+    """프로그램이 만든 비밀값을 OS 저장소에 넣습니다."""
+    _keyring().set_password(SERVICE, SLOTS[slot_name].key, value)
 
 
 def set_interactive(slot_name: str) -> None:

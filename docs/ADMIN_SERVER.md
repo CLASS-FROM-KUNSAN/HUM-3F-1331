@@ -77,6 +77,42 @@ IP·포트가 바뀌면 그 구간만 고칩니다(다른 글은 그대로, 바�
 - 통과하면 쿠키 값을 새로 바꿈. 화면의 자동 새로고침은 유휴 시간을 되돌리지 않음.
 - 활동 기록: `<데이터>/state/admin_server/audit.jsonl`(비밀번호·승인 코드·입력한 학번 없음).
 
+## 인증 앱(TOTP) · 경보 · 잠금
+
+위험한 작업의 승인은 GitHub 코드·소유자 토큰·인증 앱 어느 것으로 해도 같습니다(작업 하나에 한 번). **아래는 인증 앱으로만** 됩니다.
+
+| 상태 | 언제 | 들어오기 · 승인 | 풀기 |
+|---|---|---|---|
+| 평소 | | 세 게이트 · 세 방법 모두 | |
+| 경보 | 10분 안에 모든 기기를 합쳐 10번 틀림, 확인되지 않는 접속이 20번 | 세 게이트 + 인증 앱(들어와 있던 접속도 다시) · 인증 앱만 | 웹에서 인증 앱 코드 |
+| 잠금 | 정상 웹이 만들 수 없는 요청, 웹 파일 변조, 긴급 잠금, remote-ops `admin.lockdown` | 안 됨 | **서버 PC 의 `scripts\admin_unlock.bat` 만** |
+
+- 인증 앱 전용: 경보 해제, 기기 차단·차단 해제. 작업마다 새 코드 하나, 한 번 쓴 코드는 다시 못 씀. 5번 틀리면(모두 합쳐) 5분 잠김.
+- 긴급 잠금은 코드 없이 누를 수 있음(잠그기는 쉽게, 풀기는 어렵게).
+- 등록(서버 PC): `scripts\setup.bat`·`scripts\doctor.bat` 이 물어봄. 직접은 `python -m syncnote admin-totp`, 폰을 잃어버렸으면 `--reset`.
+  비밀값은 이 PC 의 키링에만 두고 GitHub 로 보내지 않음. 잠긴 동안에는 등록을 바꿀 수 없음.
+
+### 잠금 풀기: `scripts\admin_unlock.bat`
+
+관리 서버를 켜는 Windows 계정으로, 서버 PC 의 창에서 실행합니다. **네 가지가 모두** 맞아야 합니다.
+
+| | 확인 | 정규화 |
+|---|---|---|
+| ① 학번 | `eclass.username` | 전각→반각, 공백·안 보이는 글자 제거 |
+| ② 비밀번호 | 키링의 eClass 비밀번호(상수 시간 비교) | 줄 끝만 뗌. 나머지는 글자 그대로(공백도 비밀번호일 수 있음) |
+| ③ GitHub 토큰 | `[admin_server] repo` 소유자의 새 classic 토큰(`repo`+`workflow`) | 공백·따옴표·`Bearer` 제거 |
+| ④ 인증 앱 | 지금 코드, 한 번만 | 전각→반각, 공백·`-` 제거 |
+
+- 확인된 토큰은 뒤에서 틀리더라도 바로 폐기. 모두 합쳐 5번 틀리면 10분 막힘(창을 다시 열어도).
+- 맞으면 **지금 그 잠금 하나**에만 10분 동안 맞는 증명(HMAC)을 남기고, 본체가 증명과 웹 파일 무결성을 다시 보고 풂.
+  증명 없는 요청(`admin_web_guard.ps1 -Unlock`, remote-ops `admin.unlock`)으로는 풀리지 않음.
+- 인증 앱이 없거나 폰을 잃어버렸으면(`admin_unlock.bat --new-app`) ①~③ 이 맞은 뒤에만 새로 등록.
+- 권한 분리를 쓰면 비밀을 묻기 전에 `-Check`, 다 맞은 뒤에 `-Unlock`(웹 쪽 다시 켜기, UAC)을 스스로 부름.
+- GitHub 에 닿지 않으면 풀 수 없음.
+
+**막지 못하는 것**: 같은 Windows 계정으로 코드를 돌릴 수 있는 사람은 잠금 파일을 직접 지우거나 키링을 읽을 수 있음. 이 확인은
+서버 PC 앞에 앉은 다른 사람과 실수를 막는 것이지, 그 계정이 뚫린 경우를 막지 못함.
+
 ## 권한 분리
 
 망에 열리는 코드와 비밀을 쓰는 코드가 **다른 Windows 계정**에서 돕니다. 화면·주소·API 는 같습니다.
@@ -117,7 +153,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_task.ps1 -
 ## API (관리 화면)
 
 모두 게이트 통과가 필요합니다(아니면 401 `gate`). 승인이 필요하면 403 `approve`.
-`GET /api/overview` · `GET /api/alfred?since=N` · `POST /api/alfred/run {action,opts}` · `POST /api/alfred/stop`
+`POST /api/gate/totp {code}`(경보 중) · `POST /api/approve/totp {code}` · `POST /api/control/lock` · `POST /api/control {action: clear|block|unblock, ip, device, code}`
+· `GET /api/overview` · `GET /api/alfred?since=N` · `POST /api/alfred/run {action,opts}` · `POST /api/alfred/stop`
 · `GET·POST /api/timetable`(저장은 읽을 때 받은 `base` 를 같이 보냄, 그사이 바뀌었으면 409 `conflict`)
 · `POST /api/approve/request`(코드를 올림) · `POST /api/approve {code}` · `POST /api/approve/token {token}`(코드를 못 올렸을 때만) · `POST /api/sessions/revoke`. 자동 새로고침은 `&poll` 을 붙입니다.
 

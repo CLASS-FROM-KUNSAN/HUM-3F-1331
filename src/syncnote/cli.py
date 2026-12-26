@@ -1837,6 +1837,33 @@ def cmd_admin_server(args) -> int:
     return server.run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
 
 
+def cmd_admin_totp(args) -> int:
+    """관리 서버 인증 앱 등록 · 경보 해제(서버 PC 에서만)."""
+    from .admin_server import alarm, control, enroll
+
+    cfg, layout = _load(args)
+    if args.offer and not bool((cfg.get("admin_server", {}) or {}).get("enabled", True)):
+        return 0
+    return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state), offer=args.offer,
+                      reset=args.reset)
+
+
+def cmd_admin_unlock(args) -> int:
+    """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함."""
+    from .admin_server import server, unlock
+
+    if sys.stdin is None or not sys.stdin.isatty():
+        print("사람이 서버 PC 의 창에서 직접 실행해야 합니다: scripts\\admin_unlock.bat")
+        return 1
+    cfg, layout = _load(args)
+    owner, repo = server.admin_repo(cfg)
+    try:
+        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 잠금은 그대로입니다.")
+        return 1
+
+
 def cmd_record_guard(args) -> int:
     """녹화 지킴이: 녹화 중이 아닐 때 몇 분마다 녹화 파일을 확인하고 못 올린 것을 올립니다."""
     from .recorder import guard as G
@@ -3209,6 +3236,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--owner-token", action="store_true",
                    help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
     p.set_defaults(func=cmd_admin_server, lenient_config=True)   # 설정이 틀려도 관리 서버는 뜸
+
+    p = sub.add_parser("admin-totp", help="관리 서버 인증 앱(TOTP) 등록 · 경보 해제")
+    p.add_argument("--offer", action="store_true", help="setup·doctor 용: 등록할지 먼저 물음")
+    p.add_argument("--reset", action="store_true", help="폰을 잃어버렸을 때: 새로 등록(잠긴 동안에는 안 됨)")
+    p.set_defaults(func=cmd_admin_totp, lenient_config=True)
+
+    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기(scripts\\admin_unlock.bat)")
+    p.add_argument("--new-app", action="store_true", help="폰을 잃어버렸을 때: 나머지 세 가지를 확인한 뒤 새로 등록")
+    p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
 
     p = rec.add_parser("guard", help="녹화 지킴이: 녹화 중이 아닐 때 녹화 파일을 확인하고 못 올린 것을 올림")
     p.add_argument("--once", action="store_true", help="한 번만 확인하고 끝냄")

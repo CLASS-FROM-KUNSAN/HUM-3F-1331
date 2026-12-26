@@ -168,6 +168,10 @@ REM Same shared step as every hand-run script (_vault_step.bat): real wizard + U
 call "%~dp0_vault_step.bat"
 
 echo.
+REM Admin server: authenticator app (TOTP). Asks first; failure never stops setup.
+"%PY%" -m syncnote admin-totp --offer
+
+echo.
 call "%~dp0_say.bat" setup_next
 pause
 exit /b 0

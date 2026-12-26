@@ -28,23 +28,23 @@ function tickApproval(){const k=Math.max(0,Math.round((approvalEnd-Date.now())/1
 setInterval(tickApproval,1000);
 
 /* 승인 코드 창. 열리면 서버가 GitHub 취약점 보고에 코드를 올림. 승인되면 true, 닫으면 false */
-function askApproval(what){
+function askApproval(what,by={}){
   return new Promise(done=>{
     const d=el("dialog"),h=el("h2","","승인이 필요한 작업"),p=el("p","sub",what),f=el("div","dialog-body"),
       n=el("p","note"),nt=el("span"),link=el("a","btn btn-block","GitHub에서 코드 보기"),
       box=el("div","field"),l=el("label","","승인 코드 8자리"),i=el("input","key"),e=el("p","err"),a=el("div","dialog-acts"),
-      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
+      make=el("a","btn btn-block","소유자 토큰 만들기"),again=el("button","btn btn-quiet","코드 다시 받기"),app=el("button","btn btn-block","인증 앱 코드로 승인"),no=el("button","btn","취소"),go=el("button","btn btn-primary","승인");
     h.id="ap-h";d.setAttribute("aria-labelledby","ap-h");n.append(nt);n.setAttribute("role","status");
     i.id="ap-code";l.htmlFor=i.id;
     /* 토큰 이름은 매번 달리(같은 이름이면 GitHub 이 'Note has already been taken' 으로 막음) */
     const stamp=new Date().toISOString().replace(/[-:T]/g,"").slice(0,14);
     make.href=`https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-once-${stamp}`;make.target="_blank";make.rel="noopener noreferrer";make.hidden=true;
     link.target="_blank";link.rel="noopener noreferrer";link.hidden=true;
-    e.setAttribute("role","alert");e.hidden=true;again.type=no.type=go.type="button";
-    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,a);d.append(f);document.body.append(d);
-    let ok=false,byToken=false;
+    e.setAttribute("role","alert");e.hidden=true;again.type=app.type=no.type=go.type="button";app.hidden=true;
+    box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,app,a);d.append(f);document.body.append(d);
+    let ok=false,byToken=false,byApp=false;
     /* 입력칸 하나를 코드용/토큰용으로 바꿔 씀 */
-    const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
+    const mode=t=>{byApp=false;byToken=t;app.hidden=!by.totp;box.hidden=false;again.textContent="코드 다시 받기";make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
       i.type=t?"password":"text";i.inputMode=t?"text":"numeric";i.autocomplete=t?"off":"one-time-code";i.maxLength=t?255:8;i.spellcheck=false;go.textContent=t?"토큰 확인":"승인"};
     /* 토큰으로 승인된 뒤: 서버가 그 토큰을 자동 폐기한 결과를 알림. 확인을 못 했으면 직접 지우라고 안내 */
     const revoke=r=>{
@@ -62,12 +62,16 @@ function askApproval(what){
       go.textContent="폐기했습니다. 계속";make.focus();
     };
     const say=t=>{e.textContent=t;e.hidden=!t};
+    /* 인증 앱: GitHub 을 거치지 않음. 경보 중에는 이것만 됨 */
+    const useApp=()=>{mode(false);byApp=true;ok=false;box.hidden=false;app.hidden=true;again.textContent="GitHub 코드로 받기";say("");l.textContent="인증 앱 6자리 코드";i.maxLength=7;i.value="";
+      if(by.alarm){again.hidden=true;note("warn","경보 중이라 인증 앱 코드로만 승인할 수 있습니다.")}else note("info","인증 앱에 지금 보이는 코드를 넣으세요. 코드 하나는 한 번만 쓸 수 있습니다.");
+      again.disabled=go.disabled=i.disabled=false;i.focus()};
     const note=(tone,t)=>{n.dataset.tone=tone;nt.textContent=t};
     const locked=r=>`여러 번 틀려 잠겼습니다. ${Math.ceil(r.data.retry_after/60)}분 뒤에 다시 시도하세요.`;
     const ask=async()=>{
       say("");i.value="";mode(false);again.disabled=go.disabled=i.disabled=true;
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
-      const r=await call("/api/approve/request",{});again.disabled=false;
+      const r=await call("/api/approve/request",{});if(byApp)return;again.disabled=false;
       const chk=r.data&&r.data.check?` 확인값 ${r.data.check} — GitHub에 보이는 값과 같은지 보세요.`:"";
       if(r.status===502&&r.data.console){             /* 권한 분리: 토큰은 웹으로 받지 않음 → 서버 PC 콘솔 */
         box.hidden=true;link.hidden=true;make.hidden=true;
@@ -82,9 +86,9 @@ function askApproval(what){
     };
     const send=async()=>{
       if(go.disabled)return; if(ok){d.close();return}
-      const code=i.value.trim();if(!code){say(byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
+      const code=i.value.trim();if(!code){say(byApp?"6자리 코드를 입력하세요.":byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
       go.disabled=true;if(byToken){link.hidden=true;go.textContent="확인하고 폐기하는 중…"}
-      const r=await (byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";if(byToken)go.textContent="토큰 확인";
+      const r=await (byApp?call("/api/approve/totp",{code}):byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";if(byToken)go.textContent="토큰 확인";
       if(r.status===200&&byToken){revoke(r.data);return}
       if(r.status===200){ok=true;showApproval(r.data.approved);d.close();return}
       if(r.status===401)say(`승인 코드가 맞지 않습니다. ${r.data.left}번 더 틀리면 잠깁니다.`);
@@ -95,15 +99,15 @@ function askApproval(what){
         link.textContent="토큰 목록 열기";link.href="https://github.com/settings/tokens";link.hidden=false}
       i.focus();
     };
-    again.addEventListener("click",ask);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());
+    again.addEventListener("click",ask);app.addEventListener("click",useApp);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());
     i.addEventListener("keydown",ev=>{if(ev.key==="Enter"){ev.preventDefault();send()}});
     d.addEventListener("close",()=>{d.remove();done(ok)});
-    d.showModal();ask();
+    d.showModal();if(by.alarm&&by.totp)useApp();else ask();
   });
 }
 /* 위험한 요청: 403 approve 면 승인 창을 띄우고 한 번 더 보냄. 취소하면 null */
 async function guarded(path,body,what){
   let r=await call(path,body);
-  if(r.status===403&&r.data.error==="approve"){if(!await askApproval(what))return null;r=await call(path,body)}
+  if(r.status===403&&r.data.error==="approve"){if(!await askApproval(what,r.data))return null;r=await call(path,body)}
   return r;
 }

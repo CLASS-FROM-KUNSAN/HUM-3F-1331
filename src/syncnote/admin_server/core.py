@@ -5,7 +5,8 @@
 1. 정규화 — 웹과 같은 함수(web.normalize_*)로 다시 봄. 정상 웹이 만들 수 없는 모양이면 확실한 침해 신호 → 잠금.
 2. 접속 확인 — 분리 모드에서는 '이 요청은 100.x:p 에서 왔다' 를 Windows 연결표로 확인(conn_check).
 3. 승인은 작업 하나 — 승인 코드는 그 작업 내용(digest)에만 묶이고 한 번 쓰면 끝.
-4. 잠금 — control 의 lockdown 이 있으면 아무 일도 하지 않음(재부팅해도 남음). 풀기는 웹을 거치지 않는 길로만.
+4. 잠금 — control 의 lockdown 이 있으면 아무 일도 하지 않음(재부팅해도 남음). 풀기는 서버 PC 의 admin_unlock.bat 으로만.
+5. 경보 — 비정상 접속이 의심되면 인증 앱(TOTP) 코드를 다시 요구(alarm.py).
 
 **모든 주소는 RULES 에 있어야 열립니다.** 새 주소를 만들고 적지 않으면 404 입니다(기본 거부).
 """
@@ -22,6 +23,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, urlsplit
 
 from ..logging_setup import get as get_logger
+from . import alarm as AL
 from . import apps, checks, owner_token, tcptable, web
 from .audit import Audit
 from .control import Control
@@ -47,15 +49,19 @@ GATE = 1          # 게이트를 지나는 중(기기 확인은 그 안에서)
 DONE = 2          # 세 게이트를 모두 통과한 세션
 APPROVED = 3      # DONE + 이 작업에 대한 승인
 BY_ACTION = 4     # DONE, 그리고 작업에 따라 APPROVED(apps.needs_approval)
+CONTROL = 5       # DONE + 이 요청에만 쓰는 인증 앱 코드. 다른 승인 방법으로는 안 됨
 
 RULES: dict[tuple[str, str], int] = {
     ("GET", "/"): OPEN, ("GET", "/healthz"): OPEN, ("GET", "/favicon.ico"): OPEN,
     **{("GET", f"/static/{n}"): OPEN for n in STATIC_FILES},
     ("GET", "/api/gate"): GATE, ("POST", "/api/gate/student"): GATE, ("POST", "/api/gate/pc"): GATE,
-    ("POST", "/api/gate/logout"): GATE,
+    ("POST", "/api/gate/logout"): GATE, ("POST", "/api/gate/totp"): GATE,
     **{("GET", p): DONE for p in APPS},
     ("GET", "/api/overview"): DONE, ("GET", "/api/alfred"): DONE, ("GET", "/api/timetable"): DONE,
     ("POST", "/api/approve/request"): DONE, ("POST", "/api/approve/token"): DONE, ("POST", "/api/approve"): DONE,
+    ("POST", "/api/approve/totp"): DONE,
+    ("POST", "/api/control/lock"): DONE,          # 잠그기는 쉽게, 풀기는 어렵게
+    ("POST", "/api/control"): CONTROL,
     ("POST", "/api/alfred/stop"): DONE, ("POST", "/api/sessions/revoke"): DONE,   # 막는 동작이라 승인 없이 바로
     ("POST", "/api/alfred/run"): BY_ACTION,
     ("POST", "/api/timetable"): APPROVED,
@@ -72,7 +78,11 @@ SCHEMA: dict[str, frozenset[str]] = {
     "/api/approve/token": frozenset({"token"}), "/api/alfred/run": frozenset({"action", "opts"}),
     "/api/alfred/stop": frozenset(), "/api/sessions/revoke": frozenset(),
     "/api/timetable": frozenset({"courses", "holidays", "base"}),
+    "/api/gate/totp": frozenset({"code"}), "/api/approve/totp": frozenset({"code"}),
+    "/api/control/lock": frozenset(), "/api/control": frozenset({"action", "ip", "device", "code"}),
 }
+# 평소에도 생길 수 있는 어긋남(폰이 요청 중에 끊김, 연결표를 못 읽음). 잠그지 않고 그 요청만 거절하고, 잦으면 경보
+SOFT = frozenset({"ip_not_connected", "peer_unknown"})
 _REQUIRED = ("method", "target", "ip", "cookie", "body")
 
 
@@ -97,7 +107,7 @@ class Core:
                  approval: ReportCode | None = None, token_check=owner_token.verify,
                  token_revoke=owner_token.revoke,
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
-                 conn_check: ConnCheck | None = None,
+                 conn_check: ConnCheck | None = None, alarm: AL.Alarm | None = None,
                  on_lockdown: Callable[[str, str], None] | None = None) -> None:
         self.label, self.gatekeeper, self.device_check = label, gatekeeper, device_check
         self.student_check, self.pc_check = student_check, pc_check
@@ -107,7 +117,16 @@ class Core:
         self.timetable = timetable or apps.TimetableStore()
         self.approval = approval or ReportCode("", "")
         self.control = control or Control(None)
+        self.alarm = alarm or AL.Alarm()
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
+
+    # -- 경보 ---------------------------------------------------------------
+    def ring(self, why: str) -> None:
+        """비정상 접속 의심. 남은 승인을 거두고, 모두 인증 앱 코드를 다시 넣게 함."""
+        if self.alarm.ring(why):
+            self.gatekeeper.end_grants()
+            self.audit.add("경보", ok=False, detail=why)
+            log.error("관리 서버 경보: %s", why)
 
     # -- 잠금 ---------------------------------------------------------------
     def lockdown(self, reason: str, detail: str = "") -> None:
@@ -132,6 +151,11 @@ class Core:
             return _locked("")
         if self.conn_check is not None:
             why = self.conn_check(req, peer_pid)
+            if why in SOFT:
+                log.info("접속을 확인하지 못해 요청을 거절했습니다: %s", why)
+                if self.alarm.note("odd"):
+                    self.ring(f"확인되지 않는 접속이 10분 안에 {AL.ODD_MAX}번")
+                return _json(503, {"error": "retry", "message": "접속을 확인하지 못했습니다. 다시 시도하세요."})
             if why:
                 self.lockdown(why, _brief(req))
                 return _locked("")
@@ -169,6 +193,8 @@ class Core:
         s = gk.find(str(req.get("id", "")))
         if s is None or not s.wants_digest:
             return {"ok": False, "message": "그 세션이 없거나 승인을 기다리지 않습니다."}
+        if self.alarm.on:
+            return {"ok": False, "message": "경보 중에는 인증 앱 코드로만 승인할 수 있습니다."}
         tok = str(req.pop("token", "")).strip()
         who = {"device": s.device_name, "ip": s.ip}
         try:
@@ -231,7 +257,8 @@ def _brief(req) -> str:
 
 
 def _locked(target) -> Reply:
-    msg = "관리 서버가 잠겨 있습니다. 서버 PC 소유자가 확인한 뒤에 풀립니다."
+    msg = ("관리 서버가 잠겨 있습니다. 여기에 비밀번호나 코드를 넣지 마세요. "
+           "서버 PC에서 scripts\\admin_unlock.bat 을 실행해야 풀립니다.")
     if isinstance(target, str) and target.startswith("/api/"):
         return _json(503, {"error": "lockdown", "message": msg})
     return Reply(503, msg.encode("utf-8"), _TEXT)
@@ -295,17 +322,53 @@ class _Call:
 
     def _device(self, s, *, fresh: bool = False) -> checks.DeviceResult:
         d = self.core.device_check(self.ip, fresh)
+        if d.ok and self.core.alarm.blocked(self.ip, d.name):
+            d = checks.DeviceResult(False, self.ip, reason="blocked")
         self.gk.set_device(s, d.ok, d.name)
         return d
 
+    def _step(self, s) -> str:
+        """세션의 단계. 경보 중이면 세 게이트를 지났어도 인증 앱 코드를 넣어야 done."""
+        a = self.core.alarm
+        return "totp" if s.step == "done" and a.on and s.cleared != a.id else s.step
+
     def _state(self, s, device: checks.DeviceResult) -> Reply:
-        return _json(200, s.public(server=self.core.label, device=device.public()), cookie=self._new(s))
+        out = s.public(server=self.core.label, device=device.public())
+        out["step"] = self._step(s)
+        if out["step"] == "totp":
+            p = self.core.alarm.public()
+            out["alarm"] = {"why": p["why"], "at": p["at"], "totp": p["totp"]}
+        return _json(200, out, cookie=self._new(s))
+
+    def _missed(self, gate: str, *, key: str = "") -> tuple[int, int]:
+        """틀림 기록 → (남은 기회, 잠금 초). 짧은 시간에 여러 곳에서 많이 틀리면 경보."""
+        got = self.gk.fail(key or self.ip, gate)
+        if self.core.alarm.note("fail"):
+            self.core.ring(f"10분 안에 {AL.FAIL_MAX}번 이상 틀림")
+        return got
+
+    def _totp(self, code, what: str, who: dict) -> Reply | None:
+        """인증 앱 코드 확인. 맞으면 None, 아니면 거절 답. 실패는 모든 기기를 합쳐서 셉니다."""
+        a, audit = self.core.alarm, self.core.audit
+        if not a.configured():
+            return _json(409, {"error": "no_totp", "message": "인증 앱이 등록돼 있지 않습니다. " + AL.SETUP_HINT})
+        wait = self.gk.locked("*", "totp")
+        if wait:
+            return _json(423, {"retry_after": wait})
+        if a.verify(str(code).strip().replace(" ", "")):
+            self.gk.passed("*", "totp")
+            return None
+        left, lock = self._missed("totp", key="*")
+        audit.add("인증 앱 코드", ok=False, detail=f"{'잠김' if lock else '틀림'} · {what}", **who)
+        return _json(423, {"retry_after": lock}) if lock else _json(
+            422, {"error": "totp", "left": left, "message": f"코드가 맞지 않거나 이미 쓴 코드입니다. 새 코드가 나오면 다시 "
+                                                             f"넣으세요. {left}번 더 틀리면 잠깁니다."})
 
     def _enter(self, *, touch: bool = True):
         """요청마다 기기와 게이트를 다시 확인 → (세션, 기기, None) 또는 (_, _, 거절 답)."""
         s = self._session(touch=touch)
         d = self._device(s)
-        ok = d.ok and s.step == "done"
+        ok = d.ok and self._step(s) == "done"
         return s, d, None if ok else _json(401, {"error": "gate"}, cookie=self._new(s))
 
     # -- 화면 -----------------------------------------------------------------
@@ -313,7 +376,7 @@ class _Call:
         s = self._session()
         d = self._device(s)
         new = self._new(s)
-        if not d.ok or s.step != "done":
+        if not d.ok or self._step(s) != "done":
             return Reply(303, b"", _TEXT, cookie=new, location="/?expired" if new and self.cookie else "/")
         return Reply(200, (STATIC / APPS[path]).read_bytes(), _HTML, cookie=new)
 
@@ -339,7 +402,7 @@ class _Call:
         return _json(200, {**base, "approval_ready": c.approval.configured(),
                            "alfred": {k: a[k] for k in ("running", "session", "verified", "failed")},
                            "upcoming": next((u for u in up if u["skipped"] is None), None),
-                           "timetable_error": tt_error,
+                           "timetable_error": tt_error, "alarm": c.alarm.public(),
                            "sessions": self.gk.active(s), "events": c.audit.recent()})
 
     # -- 동작 -----------------------------------------------------------------
@@ -353,6 +416,11 @@ class _Call:
                 no = self._need_approval(s, d, path, data, rule)
                 if no:
                     return no
+            if path == "/api/control/lock":
+                c.lockdown("user_lock", f"{d.name} ({self.ip})")
+                return _json(200, {"locked": True})
+            if rule == CONTROL:
+                return self._control(s, data, who)
             if path.startswith("/api/approve"):
                 return self._approve(path, s, data, who)
             if path == "/api/sessions/revoke":
@@ -393,10 +461,46 @@ class _Call:
         if self.gk.consume(s, digest):
             return None
         s.wants, s.wants_digest = summary, digest       # 이미 받은 승인(다른 작업 것)은 그대로 — 그 작업에만 쓰임
-        return _json(403, {"error": "approve", "summary": summary, "check": digest[:8]})
+        return _json(403, {"error": "approve", "summary": summary, "check": digest[:8],
+                           "totp": self.core.alarm.configured(), "alarm": self.core.alarm.on})
+
+    def _control(self, s, data: dict, who: dict) -> Reply:
+        """통제권: 요청마다 새 코드 하나. 무엇을 할지 먼저 확인하고 코드를 씁니다(형식 오류로 코드를 날리지 않게)."""
+        c, a, action = self.core, self.core.alarm, data.get("action")
+        ip, name = data.get("ip", ""), data.get("device", "")
+        if action not in ("clear", "block", "unblock") or not isinstance(ip, str) or not isinstance(name, str) \
+                or (action != "clear" and not checks.in_tailnet(ip)) or len(name) > 100:
+            return _json(400, {"error": "bad_request", "message": "요청 형식이 올바르지 않습니다."})
+        if action == "block" and (ip == self.ip or name == s.device_name):
+            return _json(409, {"error": "self", "message": "지금 쓰는 기기는 차단할 수 없습니다."})
+        title = {"clear": "경보 해제", "block": "기기 차단", "unblock": "기기 차단 해제"}[action]
+        no = self._totp(data.get("code", ""), title, who)
+        if no:
+            return no
+        if action == "clear":
+            a.clear()
+        elif action == "block":
+            a.block(ip, name)
+            self.gk.drop_device(ip, name)
+        else:
+            a.unblock(ip)
+        c.audit.add(title, detail=("인증 앱" if action == "clear" else f"{name or ip} · 인증 앱"), **who)
+        return _json(200, {"alarm": a.public()})
 
     def _approve(self, path: str, s, data: dict, who: dict) -> Reply:
         gk, approval, audit, split = self.gk, self.core.approval, self.core.audit, self.core.split
+        if path == "/api/approve/totp":
+            if not s.wants_digest:
+                return _json(409, {"error": "nothing", "message": "승인이 필요한 작업을 먼저 누르세요."})
+            no = self._totp(data.get("code", ""), "승인", who)
+            if no:
+                return no
+            gk.approve(s)
+            s.token_open = False
+            audit.add("인증 앱 코드", detail=f"{s.wants} 승인", **who)
+            return _json(200, {"approved": gk.approved(s)})
+        if self.core.alarm.on:                           # 경보 중에는 다른 승인 방법을 믿지 않음
+            return _json(409, {"error": "totp_only", "message": "경보 중에는 인증 앱 코드로만 승인할 수 있습니다."})
         wait = gk.locked(self.ip, "approve")
         if wait:
             return _json(423, {"retry_after": wait})
@@ -424,7 +528,7 @@ class _Call:
                 who_is = self.core.token_check(tok, approval.owner, approval.repo)
             except owner_token.TokenError as exc:
                 audit.add("소유자 토큰", ok=False, detail="확인 실패", **who)
-                _left, lock = gk.fail(self.ip, "approve") if exc.counts else (0, 0)
+                _left, lock = self._missed("approve") if exc.counts else (0, 0)
                 tok = ""
                 if lock:
                     return _json(423, {"retry_after": lock, "alive": exc.alive})
@@ -445,7 +549,7 @@ class _Call:
         if not approval.waiting(s.sid):
             return _json(410, {"error": "expired"})
         if not approval.check(s.sid, str(data.get("code", ""))):
-            left, lock = gk.fail(self.ip, "approve")
+            left, lock = self._missed("approve")
             audit.add("승인 코드", ok=False, detail="잠김" if lock else "틀림", **who)
             return _json(423, {"retry_after": lock}) if lock else _json(401, {"left": left})
         gk.passed(self.ip, "approve")
@@ -469,6 +573,16 @@ class _Call:
         d = self._device(s)
         if not d.ok:
             return _json(403, {"error": "device"}, cookie=new)
+        if path == "/api/gate/totp":
+            if self._step(s) != "totp":
+                return _json(409, {"error": "order", "step": self._step(s)}, cookie=new)
+            no = self._totp(data.get("code", ""), "경보 중 접속", {"device": d.name, "ip": self.ip})
+            if no:
+                return no
+            s.cleared = self.core.alarm.id
+            s = gk.rotate(s)
+            audit.add("접속", device=d.name, ip=self.ip, detail="경보 중 · 인증 앱")
+            return self._state(s, d)
         gate = "student" if path.endswith("/student") else "pc"
         if not gk.order_ok(s, gate):
             return _json(409, {"error": "order", "step": s.step}, cookie=new)
@@ -484,7 +598,7 @@ class _Call:
         else:
             ok, who = self.core.pc_check(str(data.get("user", "")), str(data.get("password", "")))
         if not ok:
-            left, lock = gk.fail(self.ip, gate)
+            left, lock = self._missed(gate)
             log.info("관리 서버 게이트 %s 실패: %s (%s)", gate, self.ip, d.name)
             audit.add("학번 확인" if gate == "student" else "PC 계정 확인", device=d.name, ip=self.ip, ok=False,
                       detail="잠김" if lock else "틀림")

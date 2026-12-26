@@ -38,6 +38,7 @@ class Session:
     student: str = ""
     pc_user: str = ""
     approved_until: float = 0.0     # grant 가 유효한 때까지
+    cleared: str = ""               # 인증 앱 코드로 통과한 경보의 번호
     grant: str = ""                 # 승인된 작업의 digest(한 번 쓰면 지움)
     token_open: bool = False        # 코드를 못 올려 소유자 토큰 확인이 열렸나
     wants: str = ""                 # 승인 때문에 막힌 마지막 작업의 요약(코드 요청에 적음)
@@ -99,10 +100,11 @@ class Gatekeeper:
             if not ok:
                 s.step, s.device_name, s.student, s.pc_user = "device", "", "", ""
                 s.approved_until, s.grant, s.token_open, s.wants, s.wants_digest = 0.0, "", False, "", ""
+                s.cleared = ""
                 return
             if s.device_name and s.device_name != name:
                 s.student, s.pc_user, s.approved_until, s.grant = "", "", 0.0, ""
-                s.token_open, s.wants, s.wants_digest = False, "", ""
+                s.token_open, s.wants, s.wants_digest, s.cleared = False, "", "", ""
                 s.step = "device"
             s.device_name = name
             if s.step == "device":
@@ -152,6 +154,19 @@ class Gatekeeper:
             n = len(self._sessions)
             self._sessions.clear()
             return n
+
+    def end_grants(self) -> None:
+        """남은 승인을 모두 거둠(경보)."""
+        with self._lock:
+            for s in self._sessions.values():
+                s.grant, s.approved_until, s.token_open = "", 0.0, False
+
+    def drop_device(self, ip: str, name: str) -> int:
+        with self._lock:
+            gone = [k for k, s in self._sessions.items() if s.ip == ip or (name and s.device_name == name)]
+            for k in gone:
+                self._sessions.pop(k, None)
+            return len(gone)
 
     # -- 접속 중인 기기 ---------------------------------------------------------
     def active(self, me: Session) -> list[dict]:

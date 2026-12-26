@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,6 +23,7 @@ from syncnote.admin_server import (
     gate,
     guard,
     owner_token,
+    unlock,
     web,
 )
 from syncnote.admin_server.gate import Gatekeeper
@@ -124,12 +126,15 @@ def test_conn_check_reasons():
 
 def test_split_core_locks_when_the_web_forges_an_ip():
     calls = []
-    c = make_core(split=True, conn_check=lambda r, pid: None if r["ip"] == "100.64.0.2" else "ip_not_connected",
+    c = make_core(split=True, conn_check=lambda r, pid: {"100.64.0.2": None, "100.64.0.4": "ip_not_connected"}.get(
+        r["ip"], "conn_not_web"),
                   on_lockdown=lambda r, d: calls.append(r))
     extra = {"port": 1, "local": "100.64.0.1:8765"}
     assert c.handle(req(**extra), peer_pid=1).status == 200
+    assert c.handle(req(ip="100.64.0.4", **extra), peer_pid=1).status == 503          # 폰이 끊긴 것일 수 있음: 그 요청만 거절
+    assert c.control.active() is None and c.handle(req(**extra), peer_pid=1).status == 200
     assert c.handle(req(ip="100.64.0.3", **extra), peer_pid=1).status == 503
-    assert c.control.active()["reason"] == "ip_not_connected"
+    assert c.control.active()["reason"] == "conn_not_web"
     assert c.handle(req(**extra), peer_pid=1).status == 503                          # 잠긴 뒤에는 모두 거절
     assert c.handle(req(ip="192.168.0.5", **extra)).status == 503
 
@@ -321,10 +326,19 @@ def test_apply_op_and_flags(tmp_path):
         control.apply_op("admin.shell", tmp_path)
 
 
+KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+
+
+def _ask_unlock(c, now=None):
+    """admin_unlock.bat 이 네 가지를 확인한 뒤 남기는 것."""
+    c.raise_flag("unlock.request", **unlock.make_proof(KEY, c.active(), now if now is not None else time.time()))
+
+
 def _watcher(tmp_path, *, installed: Path, repo: Path, **kw):
     log = {"rot": 0, "pub": 0, "alerts": [], "locks": []}
     gk = Gatekeeper()
     from syncnote.admin_server.audit import Audit
+    kw.setdefault("secret", lambda: KEY)
     w = guard.Watcher(control=control.Control(tmp_path), gatekeeper=gk, audit=Audit(),
                       integrity=guard.Integrity(tmp_path, installed=installed, repo=repo),
                       lockdown=lambda r, d: log["locks"].append(r),
@@ -345,12 +359,15 @@ def test_watcher_handles_owner_commands(tmp_path):
     control.apply_op("admin.lockdown", tmp_path)
     w.tick()
     assert gk.revoke_all() == 0 and log["rot"] == 1 and log["alerts"]               # 바깥 잠금 → 끊기·열쇠·경보
-    control.apply_op("admin.unlock", tmp_path)
+    assert "admin_unlock.bat" in control.apply_op("admin.unlock", tmp_path)          # 원격으로는 못 풂
+    w.tick()
+    assert w.c.active() is not None and not w.c.has("unlock.request")
+    _ask_unlock(w.c)
     inst.write_text("v2", encoding="utf-8")                                          # 설치본이 레포와 다름 → 거절
     w.tick()
     assert w.c.active() is not None and "거절" in log["alerts"][-1]
     inst.write_text("v1", encoding="utf-8")
-    control.apply_op("admin.unlock", tmp_path)
+    _ask_unlock(w.c)
     w.tick()
     assert w.c.active() is None and log["pub"] == 1
 
@@ -361,7 +378,7 @@ def test_watcher_refuses_unlock_while_reinstall_is_pending(tmp_path):
     w, _gk, log = _watcher(tmp_path, installed=inst, repo=inst)
     control.apply_op("admin.reinstall_web", tmp_path)
     w.tick()
-    control.apply_op("admin.unlock", tmp_path)
+    _ask_unlock(w.c)
     w.tick()
     assert w.c.active() is not None and "재설치" in log["alerts"][-1]
 
@@ -381,6 +398,19 @@ def test_integrity_detects_tampering(tmp_path):
     assert log["locks"] == ["web_tampered"]
     rec = (tmp_path / "admin_server" / "web.sha256").read_text(encoding="utf-8")
     assert rec == hashlib.sha256(b"v1").hexdigest()
+
+
+def test_a_normal_reinstall_after_an_update_does_not_lock(tmp_path):
+    inst, repo = tmp_path / "inst.py", tmp_path / "repo.py"
+    for f in (inst, repo):
+        f.write_text("v1", encoding="utf-8")
+    i = guard.Integrity(tmp_path, installed=inst, repo=repo)
+    assert i.check() == ""
+    for f in (repo, inst):                                                           # 업데이트 → 재설치
+        f.write_text("v2", encoding="utf-8")
+        assert i.check() == ""
+    inst.write_text("v1", encoding="utf-8")
+    assert i.check() == "web_tampered"
 
 
 def test_integrity_is_quiet_without_split(tmp_path):
@@ -420,8 +450,10 @@ def test_guard_script_shape():
     for flag in ("$Check", "$Lockdown", "$Reinstall", "$Unlock"):
         assert flag in t
     assert "New-Object Text.UTF8Encoding $false" in t                                 # BOM 없는 JSON(파이썬이 읽음)
-    assert "unlock.request" in t and "lockdown.json" in t and "Test-Install" in t
-    unlock = t[t.index("if ($Unlock) {"):]
-    assert unlock.index("Test-Install") < unlock.index("unlock.request")            # 검사를 통과해야 요청
+    assert "lockdown.json" in t and "Test-Install" in t
+    body = t[t.rindex("if ($Unlock) {"):]
+    assert body.index("Test-Install") < body.index("Enable-ScheduledTask")       # 검사를 통과해야 켬
+    assert "unlock.request" not in t and "lockdown.json" not in body               # 잠금은 여기서 풀지 않음
+    assert '@("Allow", "Block")' in t                                                 # -Lockdown 이 바꾼 규칙은 변조가 아님
     assert "100.64.0.0/10" in t and "SeChangeNotifyPrivilege" in t and "S-1-5-19" in t
     assert "-Verb RunAs" in t and "$Owner" in t                                     # UAC 전에 주인을 기억

@@ -10,9 +10,10 @@
 #   -Lockdown   admin. lockdown.json for the admin server core, task disabled and stopped,
 #               inbound firewall rule set to Block, link\web.json (channel key) deleted
 #   -Reinstall  admin. remove + install again (admin_web_task.ps1): new Python, new task, new task SID.
-#               Clears the "reinstall" flag and the recorded web.py hash. Stays locked: run -Unlock next.
-#   -Unlock     admin. Only if -Check passes: task enabled, firewall back to Allow, then asks the core to
-#               unlock (unlock.request). The core checks web.py again before it really unlocks.
+#               Clears the "reinstall" flag and the recorded web.py hash. Stays locked: run admin_unlock.bat next.
+#   -Unlock     admin. Only if -Check passes: task enabled, firewall back to Allow. It does NOT release the
+#               lockdown: the core keeps refusing everything until scripts\admin_unlock.bat (which calls
+#               this) has matched student id, password, GitHub token and authenticator code.
 #
 # Usage (from the account that runs the admin server; admin actions self-elevate):
 #   powershell -NoProfile -ExecutionPolicy Bypass -File scripts\admin_web_guard.ps1 -Check
@@ -57,6 +58,8 @@ function Get-TaskSid {
 
 function Test-Install {
     $bad = @()
+    # -Lockdown turns the inbound rule to Block on purpose: that is not tampering.
+    $okIn = if (Test-Path -LiteralPath (Join-Path $Control "lockdown.json")) { @("Allow", "Block") } else { @("Allow") }
     $inst = Join-Path $Root "web.py"
     $src = Join-Path $Repo "src\syncnote\admin_server\web.py"
     if (-not (Test-Path -LiteralPath $inst)) { return @("web half is not installed ($inst)") }
@@ -88,9 +91,9 @@ function Test-Install {
     } catch { $bad += "cannot read task $Full" }
     $in = Get-NetFirewallRule -Name $RuleIn -ErrorAction SilentlyContinue
     $out = Get-NetFirewallRule -Name $RuleOut -ErrorAction SilentlyContinue
-    if (-not $in -or $in.Action -ne "Allow" -or -not $in.Enabled) { $bad += "inbound rule $RuleIn missing, disabled or not Allow" }
+    if (-not $in -or "$($in.Action)" -notin $okIn -or "$($in.Enabled)" -ne "True") { $bad += "inbound rule $RuleIn missing, disabled or not Allow" }
     elseif (@(($in | Get-NetFirewallAddressFilter).RemoteAddress) -join "," -ne "100.64.0.0/10") { $bad += "inbound rule allows more than the tailnet" }
-    if (-not $out -or $out.Action -ne "Block" -or -not $out.Enabled) { $bad += "outbound rule $RuleOut missing, disabled or not Block" }
+    if (-not $out -or "$($out.Action)" -ne "Block" -or "$($out.Enabled)" -ne "True") { $bad += "outbound rule $RuleOut missing, disabled or not Block" }
     if ($sid) {
         foreach ($d in @(@($Repo) + @($Deny -split '\|') | Where-Object { $_ })) {
             $hit = (Get-Acl -LiteralPath $d).Access | Where-Object {
@@ -130,7 +133,7 @@ if ($Lockdown) {
     Get-Process -Name python -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $Py } | Stop-Process -Force
     try { Set-NetFirewallRule -Name $RuleIn -Action Block } catch {}
     Remove-Item -LiteralPath (Join-Path $Link "web.json") -Force -ErrorAction SilentlyContinue
-    Write-Host "Locked down. Check with -Check, fix, then -Reinstall and -Unlock."
+    Write-Host "Locked down. Check with -Check, fix, then -Reinstall and scripts\admin_unlock.bat."
     exit 0
 }
 
@@ -140,11 +143,11 @@ if ($Reinstall) {
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $task -Remove -NoElevate -Owner $Owner @denyArg
     & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $task -NoElevate -Owner $Owner @denyArg
     if ($LASTEXITCODE -ne 0) { Write-Host "Reinstall failed ($LASTEXITCODE)."; exit 1 }
-    # Stay locked: the new task starts but the core keeps the channel closed until -Unlock.
+    # Stay locked: the new task starts but the core keeps the channel closed until admin_unlock.bat.
     try { Disable-ScheduledTask -TaskPath "\Sync Note\" -TaskName "AdminWeb" | Out-Null } catch {}
     Remove-Item -LiteralPath (Join-Path $Control "reinstall") -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $Record -Force -ErrorAction SilentlyContinue
-    Write-Host "Reinstalled. Run -Unlock to open it again."
+    Write-Host "Reinstalled. Run scripts\admin_unlock.bat to open it again."
     exit 0
 }
 
@@ -154,8 +157,7 @@ if ($Unlock) {
     if ($bad.Count -ne 0) { $bad | ForEach-Object { Write-Host "FAIL: $_" }; Write-Host "Not unlocked."; exit 1 }
     try { Enable-ScheduledTask -TaskPath "\Sync Note\" -TaskName "AdminWeb" | Out-Null } catch {}
     try { Set-NetFirewallRule -Name $RuleIn -Action Allow } catch {}
-    Write-Json (Join-Path $Control "unlock.request") '{"by": "guard"}'
     try { Start-ScheduledTask -TaskPath "\Sync Note\" -TaskName "AdminWeb" } catch {}
-    Write-Host "Unlock requested. The admin server core checks web.py again and opens within a few seconds."
+    Write-Host "Web half is ready. The lockdown itself is released only by scripts\admin_unlock.bat."
     exit 0
 }

@@ -6,7 +6,8 @@
 - lockdown.json     있으면 잠김(재부팅해도 남음). 본체가 확실한 침해 신호를 보면 직접 만듦.
 - revoke_sessions   본체가 보면 세션을 모두 끊고 지움
 - rotate            본체가 보면 통로 열쇠를 새로 만들고 지움
-- unlock.request    본체가 무결성 검사를 통과하면 잠금을 풀고 지움(통과 못 하면 그대로 + 경보)
+- unlock.request    서버 PC 의 admin_unlock.bat 이 네 가지(학번·비밀번호·GitHub 토큰·인증 앱)를 확인하고 남긴 증명.
+                    본체가 증명과 무결성을 보고 풂. 증명이 없거나 다른 잠금 것이면 거절 + 경보
 - reinstall         웹 쪽을 다시 설치해야 함(잠금 유지, admin_web_guard.ps1 -Reinstall 이 지움)
 
 쓰는 쪽: 본체(core·server), remote-ops 의 admin.* 작업, scripts/admin_web_guard.ps1.
@@ -24,7 +25,7 @@ FLAGS = ("revoke_sessions", "rotate", "unlock.request", "reinstall")
 # remote-ops 의 admin.* 작업 → 하는 일
 OPS = {
     "admin.lockdown": "잠금(세션 끊기·통로 열쇠 폐기·웹 정지)",
-    "admin.unlock": "무결성 검사를 통과하면 잠금 해제",
+    "admin.unlock": "하지 않음 — 서버 PC 의 scripts\\admin_unlock.bat 으로만",
     "admin.revoke_sessions": "세션 모두 끊기",
     "admin.rotate": "통로 열쇠 새로",
     "admin.reinstall_web": "웹 쪽 재설치 예약(잠금 유지, 서버 PC 에서 admin_web_guard.ps1 -Reinstall)",
@@ -82,10 +83,10 @@ class Control:
             self._drop(name)
 
     # -- 명령 깃발 ----------------------------------------------------------
-    def raise_flag(self, name: str, note: str = "") -> None:
+    def raise_flag(self, name: str, note: str = "", **extra) -> None:
         if name not in FLAGS:
             raise ValueError(name)
-        self._write(name, {"at": int(time.time()), "note": note[:300]})
+        self._write(name, {"at": int(time.time()), "note": note[:300], **extra})
 
     def take(self, name: str) -> bool:
         """깃발이 있으면 지우고 True(재설치 깃발은 재설치 스크립트만 지움)."""
@@ -94,6 +95,13 @@ class Control:
         if name != "reinstall":
             self._drop(name)
         return True
+
+    def pop(self, name: str) -> dict | None:
+        """깃발의 내용을 돌려주고 지움."""
+        d = self._read(name)
+        if d is not None:
+            self._drop(name)
+        return d
 
     def has(self, name: str) -> bool:
         return self._read(name) is not None
@@ -107,8 +115,7 @@ def apply_op(op: str, state_dir: Path, *, note: str = "") -> str:
     if op == "admin.unlock":
         if c.active() is None:
             return "잠겨 있지 않습니다"
-        c.raise_flag("unlock.request", note)
-        return "잠금 해제를 요청했습니다(본체가 무결성 검사를 통과하면 풂)"
+        return "원격으로는 풀 수 없습니다. 서버 PC 에서 scripts\\admin_unlock.bat 을 실행하세요"
     if op == "admin.revoke_sessions":
         c.raise_flag("revoke_sessions", note)
         return "세션 끊기를 요청했습니다"

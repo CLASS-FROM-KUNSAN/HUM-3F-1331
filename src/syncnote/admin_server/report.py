@@ -141,7 +141,7 @@ class ReportCode:
         """경보를 따로 둔 비공개 권고(ALERT_SUMMARY) 맨 위에 덧붙임. 승인 코드 권고와 섞지 않음.
         실패하면 ReportError. 비밀(코드·토큰·비밀번호)을 넣지 말 것."""
         if not self.configured():
-            raise ReportError("config.toml 의 [github] owner 와 repo 가 비어 있습니다.")
+            raise ReportError("config.toml 의 [admin_server] repo 가 비었거나 잘못됐습니다.")
         with self._net:
             t = self._make()
             if t is None:

@@ -21,6 +21,8 @@ from pathlib import Path
 
 from ..logging_setup import get as get_logger
 from . import channel, checks, console, link, web
+from .alarm import Alarm
+from .alarm import path_of as alarm_path
 from .audit import Audit
 from .control import Control
 from .core import Core, make_conn_check
@@ -147,10 +149,11 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                                             "여러 IP 에서 대입하고 있을 수 있습니다.")
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
+        "alarm": Alarm(alarm_path(state)),
         "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}
     if control.active() is not None:
-        log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 admin_web_guard.ps1 -Unlock 또는 remote-ops admin.unlock",
+        log.error("관리 서버가 잠겨 있습니다(%s). 풀려면 이 PC 에서 scripts\\admin_unlock.bat",
                   control.active().get("reason"))
     if split:                                            # 이 프로세스는 망에 열리지 않음 — 웹 쪽이 염
         if channel.outdated():

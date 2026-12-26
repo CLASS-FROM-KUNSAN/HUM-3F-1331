@@ -3,7 +3,8 @@
 - 무결성: 설치된 웹 파일(Program Files\\sync-note-web\\web.py)의 해시를 처음 본 값과 비교. 바뀌었으면 잠금.
   레포의 web.py 와 다른 것(업데이트 뒤 재설치 전)은 변조가 아니라 '오래됨' 으로 보고 경고만.
 - 잠금 때: 통로 열쇠 폐기, 웹 작업 정지 시도, GitHub 비공개 권고로 경보(비밀 없음).
-- 깃발: revoke_sessions · rotate · unlock.request(무결성을 통과해야 풂, reinstall 이 남아 있으면 안 풂).
+- 깃발: revoke_sessions · rotate · unlock.request(네 가지 확인의 증명과 무결성을 통과해야 풂, reinstall 이
+  남아 있으면 안 풂).
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from ..logging_setup import get as get_logger
-from . import channel, web
+from . import alarm, channel, unlock, web
 from .control import Control
 
 log = get_logger("admin_server.guard")
@@ -56,6 +57,9 @@ class Integrity:
             if now != _sha(self.repo):
                 log.warning("%s", channel.OLD_WEB)
             return ""
+        if before != now and now == _sha(self.repo):    # 업데이트 뒤 admin_web_task.ps1 을 다시 실행한 정상 재설치
+            self._save(now)
+            return ""
         return "" if before == now else "web_tampered"
 
     def accept_reinstall(self) -> bool:
@@ -91,10 +95,11 @@ class Watcher:
                  lockdown: Callable[[str, str], None],
                  rotate: Callable[[], None] = lambda: None, republish: Callable[[], None] = lambda: None,
                  alert: Callable[[str], None] = lambda _t: None, stop_web: Callable[[], bool] = stop_web_task,
-                 now: Callable[[], float] = time.time) -> None:
+                 now: Callable[[], float] = time.time,
+                 secret: Callable[[], str] = alarm.stored_secret) -> None:
         self.c, self.gk, self.audit, self.integrity = control, gatekeeper, audit, integrity
         self.lockdown, self.rotate, self.republish, self.alert, self.stop_web = lockdown, rotate, republish, alert, stop_web
-        self.now = now
+        self.now, self.secret = now, secret
         self._seen_lock = control.active() is not None
         self._checked = 0.0
 
@@ -103,7 +108,7 @@ class Watcher:
         self.rotate()
         stopped = self.stop_web()
         self.alert(f"관리 서버를 잠갔습니다.\n\n- 사유: `{reason}`\n- 웹 작업 정지: {'됨' if stopped else '못 함'}\n"
-                   f"- 요청 요약: `{detail[:300]}`\n\n되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.3 을 보세요.")
+                   f"- 요청 요약: `{detail[:300]}`\n\n서버 PC 에서 scripts\\admin_unlock.bat 으로만 풀 수 있습니다. 되찾는 순서는 docs/ADMIN_COMPROMISE.md 4.3 을 보세요.")
 
     def tick(self) -> None:
         c = self.c
@@ -121,16 +126,21 @@ class Watcher:
             if locked is None:
                 self.republish()
             self.audit.add("통로 열쇠 교체(소유자 명령)")
-        if locked is not None and c.take("unlock.request"):
-            if c.has("reinstall"):
+        req = c.pop("unlock.request") if locked is not None else None
+        if req is not None:
+            if not unlock.proof_ok(self.secret(), locked, req, self.now()):
+                self.audit.add("잠금 해제", ok=False, detail="증명 없음 · 거절")
+                self.alert("잠금 해제를 거절했습니다: 네 가지 확인의 증명이 없거나 다른 잠금의 것입니다. "
+                           "서버 PC 에서 scripts\\admin_unlock.bat 을 실행하세요.")
+            elif c.has("reinstall"):
                 self.alert("잠금 해제를 거절했습니다: 웹 재설치가 예약돼 있습니다(서버 PC 에서 admin_web_guard.ps1 -Reinstall).")
             elif self.integrity.accept_reinstall():
                 c.release()
                 self._seen_lock = False
                 self.rotate()
                 self.republish()
-                self.audit.add("잠금 해제", detail="무결성 확인")
-                log.warning("관리 서버 잠금을 풀었습니다(무결성 확인)")
+                self.audit.add("잠금 해제", detail="네 가지 증명 · 웹 무결성 확인")
+                log.warning("관리 서버 잠금을 풀었습니다")
             else:
                 self.alert("잠금 해제를 거절했습니다: 설치된 웹 파일이 레포의 것과 다릅니다. -Reinstall 뒤 다시 요청하세요.")
         if self.now() - self._checked >= INTEGRITY_SEC:
