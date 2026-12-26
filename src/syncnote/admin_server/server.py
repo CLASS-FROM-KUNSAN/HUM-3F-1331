@@ -338,14 +338,48 @@ def _tls(dns_name: str, state_dir: Path) -> ssl.SSLContext | None:
         return None
 
 
-def print_new_key() -> int:
-    from .approval import create_and_store
+def _key_target(cfg) -> tuple[str, str, str, str]:
+    """(owner, repo, label, url) — 승인 키 보고에 적을 값. Tailscale 을 못 읽어도 이름은 채움."""
+    from ..stream import tailnet
 
-    key = create_and_store()
-    print("새 승인 키입니다. 지금 한 번만 보입니다 — 비밀번호 관리자에 넣고 이 창을 닫으세요.\n")
-    print(f"    {key}\n")
+    ac = cfg.get("admin_server", {}) or {}
+    port = int(ac.get("port", 8765))
+    owner, repo = str(cfg.get("github.owner", "") or ""), str(cfg.get("github.repo", "") or "")
+    try:
+        node = tailnet.status(tailnet.find_exe())
+        name = node.dns_name.split(".")[0] or node.host_name
+        return owner, repo, f"{name} ({node.ipv4}:{port})", link.server_url(node.ipv4, port)
+    except Exception:  # noqa: BLE001
+        return owner, repo, socket.gethostname(), "(Tailscale 주소를 읽지 못함)"
+
+
+def print_new_key(cfg) -> int:
+    """새 승인 키를 만들어 저장소의 비공개 취약점 보고로 올림. 키 원문은 이 창에 띄우지 않습니다."""
+    from .approval import create_and_publish
+
+    owner, repo, label, url = _key_target(cfg)
+    ok, where = create_and_publish(owner, repo, label=label, url=url)
+    if not ok:
+        print(f"승인 키를 올리지 못했습니다(이전 키는 그대로): {where}")
+        return 1
+    print(f"새 승인 키를 {owner}/{repo} 의 비공개 취약점 보고로 올렸습니다(저장소 관리자만 봄).\n  {where}")
     print("이전 키는 바로 무효가 됐습니다. 이 PC 에는 해시만 저장했습니다.")
     return 0
+
+
+def _ensure_key(cfg, label: str, url: str, approval: ApprovalKey | None = None) -> bool:
+    """키가 없으면 만들어 보고로 올림. 있거나 올렸으면 True."""
+    from .approval import create_and_publish
+
+    if (approval or ApprovalKey()).configured():
+        return True
+    owner, repo = str(cfg.get("github.owner", "") or ""), str(cfg.get("github.repo", "") or "")
+    ok, where = create_and_publish(owner, repo, label=label, url=url)
+    if ok:
+        log.info("승인 키를 만들어 비공개 취약점 보고로 올렸습니다: %s", where)
+    else:
+        log.warning("승인 키가 없어 외부 전송·설정 저장은 막혀 있습니다(보고 실패, 10분 뒤 다시): %s", where)
+    return ok
 
 
 def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
@@ -389,8 +423,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
         return 0
     label = f"{node.dns_name.split('.')[0] or node.host_name} ({node.ipv4}:{port})"
     audit = Audit(Layout(cfg.data_dir).state / "admin_server" / "audit.jsonl")
-    if not ApprovalKey().configured():
-        log.warning("승인 키가 없어 외부 전송·설정 저장은 막혀 있습니다(python -m syncnote admin-server --new-key)")
+    key_ready = _ensure_key(cfg, label, url)
     srv = make_server(node.ipv4, port, label=label, audit=audit,
                       gatekeeper=Gatekeeper(idle_sec=float(ac.get("session_idle_minutes", 30)) * 60),
                       device_check=lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh),
@@ -404,6 +437,8 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
                 changed, msg = link.publish(url, owner, repo)
                 if changed or msg == "이미 최신":
                     published_url, published_at = url, time.time()
+            if not key_ready:
+                key_ready = _ensure_key(cfg, label, url)
             time.sleep(600)
             try:                                         # 태일넷 IP 가 바뀌면 다시 열기(작업 스케줄러가 곧 다시 띄움)
                 now_ip = tailnet.status(tailnet.find_exe()).ipv4
@@ -425,8 +460,8 @@ def main(argv: list[str] | None = None) -> int:
                                  description="Tailscale 망 안의 상시 관리 서버(3중 게이트)")
     ap.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올림")
     ap.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
-    ap.add_argument("--new-key", action="store_true", help="승인 키를 새로 만들어 한 번 보여 줌")
+    ap.add_argument("--new-key", action="store_true", help="승인 키를 새로 만들어 저장소의 비공개 취약점 보고로 올림(관리자만 봄)")
     args = ap.parse_args(argv)
     if args.new_key:
-        return print_new_key()
+        return print_new_key(load(lenient=True))
     return run(load(lenient=True), publish_only=args.publish_only, dry_run=args.dry_run)

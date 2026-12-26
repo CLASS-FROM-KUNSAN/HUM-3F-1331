@@ -320,7 +320,7 @@ def test_disabled_server_exits_quietly():
 # ---------------------------------------------------------------------------
 # 관리 화면 — 요청마다 재확인 · 승인 키 · 작업 · 시간표
 # ---------------------------------------------------------------------------
-KEY = "ABCD-EFGH-JKMN-PQRS-TVWX"
+KEY = "0A1B-2C3D-4E5F-6071-8293-A4B5"
 TOML = """[general]
 machine_label = "keep-me"
 
@@ -438,7 +438,71 @@ def test_approval_expires_and_locks():
     clock.t += gate.APPROVE_SEC
     assert g.approved(s) == 0
     assert not approval.matches("", approval.hash_key(KEY)) and not approval.matches(KEY, "")
-    assert approval.normalize(approval.new_key()) != approval.normalize(approval.new_key())
+    assert approval.new_key() != approval.new_key()
+
+
+def test_key_has_one_canonical_form():
+    k = approval.new_key()
+    assert approval.canonical(k) == k and len(k) == 29 and k.count("-") == 5
+    assert approval.canonical(" 0a1b 2c3d-4e5f6071 82 93a4b5 ") == KEY
+    assert approval.matches(KEY.lower().replace("-", " "), approval.hash_key(KEY))
+    assert not approval.matches(KEY[:-1], approval.hash_key(KEY))
+
+
+class AdvisoryTransport:
+    """GitHub 비공개 취약점 보고 API 흉내."""
+
+    def __init__(self, enabled=True, report_ok=True, fail=False):
+        self.enabled, self.report_ok, self.fail = enabled, report_ok, fail
+        self.puts, self.posts = [], []
+
+    def get_json(self, path):
+        if self.fail:
+            raise RuntimeError("network")
+        assert path == "/repos/o/r/private-vulnerability-reporting"
+        return {"enabled": self.enabled}
+
+    def put(self, path, payload):
+        self.puts.append(path)
+        self.enabled = True
+
+    def post(self, path, payload):
+        self.posts.append((path, payload))
+        if path.endswith("/reports") and not self.report_ok:
+            raise RuntimeError(f"422 {payload['description'][-400:]} cannot report to own repository")
+        return {"html_url": "https://github.com/o/r/security/advisories/GHSA-x", "ghsa_id": "GHSA-x"}
+
+
+def test_key_goes_to_private_vulnerability_report(caplog):
+    caplog.set_level(logging.DEBUG)
+    t = AdvisoryTransport(enabled=False)
+    stored = []
+    ok, where = approval.create_and_publish("o", "r", label="pc (100.64.0.1:8765)", url="http://100.64.0.1:8765",
+                                            transport=t, store=stored.append)
+    assert ok and where.endswith("GHSA-x") and t.puts == ["/repos/o/r/private-vulnerability-reporting"]
+    path, payload = t.posts[0]
+    assert path == "/repos/o/r/security-advisories/reports"
+    key = stored[0]
+    assert f"`{key}`" in payload["description"] and "pc (100.64.0.1:8765)" in payload["summary"]
+    assert key not in caplog.text
+
+
+def test_key_report_falls_back_to_draft_advisory_and_hides_key(caplog):
+    caplog.set_level(logging.DEBUG)
+    t = AdvisoryTransport(report_ok=False)
+    stored = []
+    ok, _ = approval.create_and_publish("o", "r", label="pc", url="u", transport=t, store=stored.append)
+    assert ok and [p for p, _ in t.posts] == ["/repos/o/r/security-advisories/reports", "/repos/o/r/security-advisories"]
+    assert t.puts == [] and stored[0] not in caplog.text
+
+
+def test_key_not_stored_when_report_fails():
+    stored = []
+    assert approval.create_and_publish("o", "r", label="pc", url="u", transport=AdvisoryTransport(fail=True),
+                                       store=stored.append)[0] is False
+    assert approval.create_and_publish("", "r", label="pc", url="u", transport=AdvisoryTransport(),
+                                       store=stored.append)[0] is False
+    assert stored == []
 
 
 def test_polling_does_not_keep_session_alive():
