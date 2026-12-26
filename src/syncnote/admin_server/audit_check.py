@@ -25,13 +25,14 @@ def _when(t: float) -> str:
 def run(state: Path, owner: str, repo: str, *, new_chain: bool = False, offline: bool = False,
         anchors: Anchors | None = None, ask: Callable[[str], str] = input, say: Callable[[str], None] = print,
         secret: Callable[[], str] = stored_secret, tty: Callable[[], bool] | None = None,
-        now: Callable[[], float] = time.time) -> int:
-    d = Path(state) / "admin_server"
+        now: Callable[[], float] = time.time, server: str = "admin_server") -> int:
+    """server="stream" 이면 중계의 기록. 중계는 GitHub 앵커가 없어 이 PC 안의 사슬만 봄."""
+    d, mine = Path(state) / server, server == "admin_server"
     audit = Audit(d / "audit.jsonl", now=now)
-    anchors = anchors or Anchors(owner, repo)
+    anchors = anchors or (Anchors(owner, repo) if mine else Anchors("", ""))
     keeper = Keeper(audit, anchors, now=now)
     try:
-        r, note = keeper.check(remote=not offline, write=False)
+        r, note = keeper.check(remote=mine and not offline, write=False)
     except (seal.Busy, OSError) as exc:
         say(f"점검하지 못했습니다: {exc}. 잠시 뒤 다시 하세요.")
         return 2
@@ -55,16 +56,19 @@ def run(state: Path, owner: str, repo: str, *, new_chain: bool = False, offline:
         say(f"  - {line}")
     if not new_chain:
         say("\n누가 이 PC 를 만졌는지 먼저 확인하세요(docs/ADMIN_COMPROMISE.md 4.4). 살펴본 뒤 새로 시작하려면: "
-            "scripts\\admin_audit.bat --new-chain")
+            + ("scripts\\admin_audit.bat --new-chain" if mine else "scripts\\admin_unlock.bat 의 중계 활동 기록"))
         return 1
-    return _new_chain(state, keeper, r, anchors, offline, ask, say, secret, tty, now)
+    return _new_chain(state, keeper, r, anchors, offline, ask, say, secret, tty, now, mine)
 
 
-def _new_chain(state, keeper: Keeper, r: seal.Report, anchors: Anchors, offline, ask, say, secret, tty, now) -> int:
+def _new_chain(state, keeper: Keeper, r: seal.Report, anchors: Anchors, offline, ask, say, secret, tty, now, mine=True) -> int:
     if not (tty or (lambda: sys.stdin is not None and sys.stdin.isatty()))():
         say("사람이 서버 PC 의 창에서 직접 실행해야 합니다.")
         return 1
-    alarm, tries = Alarm(path_of(state), secret=secret, now=now), Tries(Path(state) / "admin_server" / "unlock_tries.json", now)
+    from ..stream.gate import StreamAlarm
+
+    alarm = Alarm(path_of(state), secret=secret, now=now) if mine else StreamAlarm(state, secret=secret, now=now)
+    tries = Tries(Path(state) / "admin_server" / "unlock_tries.json", now)
     if not alarm.configured():
         say(f"새 사슬은 인증 앱 코드로만 시작할 수 있습니다. {SETUP_HINT}")
         return 1
@@ -95,5 +99,6 @@ def _new_chain(state, keeper: Keeper, r: seal.Report, anchors: Anchors, offline,
     if not r2.ok:
         say("새 사슬도 어긋나 있습니다. 다른 프로그램이 기록 파일을 고치고 있는지 확인하세요.")
         return 1
-    say("새 사슬을 시작했습니다. 경보는 그대로입니다. 관리 화면이나 python -m syncnote admin-totp 로 해제하세요.")
+    say("새 사슬을 시작했습니다. 경보는 그대로입니다. " + (
+        "관리 화면이나 python -m syncnote admin-totp 로 해제하세요." if mine else "재생 페이지나 admin_unlock.bat 에서 해제하세요."))
     return 0

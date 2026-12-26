@@ -1917,7 +1917,7 @@ def cmd_admin_totp_reset(args) -> int:
 
 def cmd_admin_unlock(args) -> int:
     """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함.
-    잠겨 있지 않으면 틀린 횟수 · 경보 · 기기 차단 되돌리기."""
+    잠겨 있지 않으면 관리 서버와 중계의 접속 · 틀린 횟수 · 경보 · 활동 기록 · 허용 기기 관리."""
     from .admin_server import server, unlock
 
     if sys.stdin is None or not sys.stdin.isatty():
@@ -1927,9 +1927,9 @@ def cmd_admin_unlock(args) -> int:
     owner, repo = server.admin_repo(cfg)
     _admin_sweep(cfg, layout)
     try:
-        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
+        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir), config=cfg.path).run(new_app=args.new_app)
     except (KeyboardInterrupt, EOFError):
-        print("\n그만두었습니다. 바꾼 것이 없습니다.")
+        print("\n그만두었습니다. 끝냈다고 나온 것까지만 바뀌었습니다.")
         return 1
 
 
@@ -2884,6 +2884,7 @@ def cmd_stream_start(args) -> int:
 
 def cmd_stream_schedule(args) -> int:
     """시간표대로 기다렸다가 수업마다 송출합니다. 수업 끝 = 송출 끝."""
+    from .admin_server import checks
     from .recorder import schedule as sched
     from .stream import capture, live, tailnet
 
@@ -2910,6 +2911,9 @@ def cmd_stream_schedule(args) -> int:
                  nxt.start.strftime("%m-%d %H:%M"), nxt.end.strftime("%H:%M"))
         if not sched.wait_until(nxt.start):
             return 0
+        now_allowed = checks.allowed_in(cfg.path, "stream")   # 기다리는 사이 admin_unlock.bat 이나 설정 창에서 바꿨을 수 있음
+        if now_allowed is not None:
+            s.allowed_devices = now_allowed
         session = live.Session(settings=s, label=nxt.name, machine=cfg.machine_label,
                                dry_run=args.dry_run, until=nxt.end, slots=slots,
                                state=layout.state, on_alarm=_stream_alarm(cfg))
@@ -3348,7 +3352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
     p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
 
-    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 틀린 횟수 되돌리기(scripts\\admin_unlock.bat)")
+    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 관리 서버와 중계 관리(scripts\\admin_unlock.bat)")
     p.add_argument("--new-app", action="store_true", help="잠겼는데 폰도 잃어버렸을 때: 나머지 세 가지와 보안 질문을 확인한 뒤 새로 등록")
     p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
 

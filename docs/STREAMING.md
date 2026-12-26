@@ -65,11 +65,14 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 | | 중계 | 관리 서버 |
 |---|---|---|
-| 접속·쿠키 | 따로. 한쪽에 들어가 있어도 다른 쪽은 처음부터 | |
+| 접속·쿠키 | 따로. 한쪽에 들어가 있어도 다른 쪽은 처음부터 | 따로 |
 | 틀린 횟수 | 따로. `admin_unlock.bat` 으로 되돌림. 송출을 다시 켜도 지워짐 | 따로. `admin_unlock.bat` 으로 되돌림 |
 | 경보·활동 기록 | `state/stream/` | `state/admin_server/` |
 | 끄기·침해 잠금 | 서로 영향 없음 | 서로 영향 없음 |
 | 허용 기기 | `[stream] allowed_devices` | `[admin_server] allowed_devices` |
+| 차단한 기기 | `state/stream/alarm.json` | `state/admin_server/alarm.json` |
+
+모두 이 PC 의 `scripts\admin_unlock.bat` 한 창에서 서버마다 따로 관리합니다([관리 서버](ADMIN_SERVER.md)).
 
 - 경보 끄기: 게이트를 다 지난 재생 페이지에서 **새** 인증 앱 코드, 또는 이 PC 에서 `scripts\admin_unlock.bat`(관리 서버 것과
   함께, 또는 중계만). 송출을 다시 켜도 경보는 남습니다.
@@ -80,8 +83,8 @@ Windows 는 `scripts\stream_now.bat`, macOS·Linux 는 `scripts/stream_now.sh`.
 
 **중계에 없는 것·남는 위험**
 
-- 관리 서버의 긴급 잠금, 기기 차단 버튼, 활동 기록의 GitHub 고정과 `admin_audit.bat` 점검은 없습니다. 급하면 송출 창을
-  끄고, 특정 기기를 막으려면 `allowed_devices` 를 적거나 Tailscale 관리 콘솔에서 그 기기를 빼세요.
+- 관리 서버의 긴급 잠금과 활동 기록의 GitHub 고정은 없습니다. 그래서 기록을 통째로 다시 만든 것은 알아낼 수 없습니다.
+  급하면 송출 창을 끄고, 특정 기기는 `admin_unlock.bat` 의 중계 허용 기기에서 차단하세요.
 - **관리 서버를 끄거나 잠가도 중계는 계속됩니다.** 둘 다 멈추려면 둘 다 끄세요.
 - 이 PC 에서 도는 다른 프로그램은 서버(127.0.0.1)에 직접 붙어 ① 의 IP 를 속일 수 있습니다. ②③ 은 그대로 막습니다.
 - 비밀번호 없는 Windows 계정이면 ③ 은 사용자명만 알면 열립니다.

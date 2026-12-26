@@ -94,7 +94,7 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 |---|---|
 | `setup.bat` | 최초 1회 설치(더블클릭). 가상환경 → 패키지 → Playwright 브라우저(학교망 인증서 검사면 Windows 인증서로 다시) → ffmpeg·SoX → Tailscale → config.toml → 마이크 권한. 실행되지 않는 `.venv` 는 지우지 않고 `.venv.broken-<번호>` 로 옮김. 맨 처음 Windows 판 안내(`_os_check.bat`) — **절대 멈추지 않음**, 오래된 빌드는 호환 경로로 설치. |
 | `timetable_edit.bat` | 시간표 편집기(GUI). PySide6 가 없으면 그 자리에서 설치를 물음. |
-| `admin_unlock.bat` | 잠겼으면 침해 잠금 풀기(학번·비밀번호·GitHub 토큰·인증 앱 모두, 토큰은 확인 뒤 폐기). 잠겨 있지 않으면 관리 서버와 중계의(모두 또는 고른 것만) 틀린 횟수와 막힘·경보·기기 차단 되돌리기(인증 앱 코드). 잠긴 채 폰도 잃어버렸으면 `--new-app`. [ADMIN_SERVER.md](ADMIN_SERVER.md) |
+| `admin_unlock.bat` | 잠겼으면 침해 잠금 풀기(학번·비밀번호·GitHub 토큰·인증 앱 모두, 토큰은 확인 뒤 폐기). 잠겨 있지 않으면 관리 서버와 중계의 접속·틀린 횟수·경보·활동 기록·허용 기기를 서버마다 따로 관리(여는 쪽은 인증 앱 코드). 잠긴 채 폰도 잃어버렸으면 `--new-app`. [ADMIN_SERVER.md](ADMIN_SERVER.md) |
 | `admin_totp_reset.bat` | 폰을 잃어버렸을 때 인증 앱 등록 지우기. 등록할 때 정한 보안 질문에 모두 맞아야 함. 서버 PC 에서만. [ADMIN_SERVER.md](ADMIN_SERVER.md) |
 | `admin_audit.bat` | 관리 서버 활동 기록의 봉인 사슬을 점검하고 GitHub 앵커와 맞춰 봄(읽기만). `--offline` GitHub 없이 · `--new-chain` 어긋난 기록을 보관하고 새로 시작(인증 앱 코드). [ADMIN_SERVER.md](ADMIN_SERVER.md) |
 | `set_password.bat` | 비밀번호·토큰을 Windows 자격 증명 관리자에 저장(화면·파일에 안 남음). `set_password.bat 1` 처럼 번호를 주면 메뉴 없이 그 항목. |

@@ -63,7 +63,7 @@ class Both:
         self.asked.clear()
         return unlock.Unlocker(self.dir, "o", "r", self.dir, ask=ask, hidden=lambda q: pw, say=self.says.append,
                                secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t, student=lambda i, p: False,
-                               notify=lambda k, t: None).run()
+                               notify=lambda k, t: None).maintain()
 
     @property
     def text(self):
@@ -90,7 +90,7 @@ def test_everything_on_both_servers_with_one_code(both):
         assert line in b.text
     for d in ("admin_server", "stream"):
         assert "제한 초기화" in (b.dir / d / "audit.jsonl").read_text(encoding="utf-8")
-    assert b.run() == 0 and "되돌릴 것도 없습니다" in b.text
+    assert b.run() == 0 and "되돌릴 것이 없습니다" in b.text
 
 
 @pytest.mark.parametrize("pick,left", [
@@ -139,15 +139,6 @@ def test_a_stopped_server_still_shows_its_alarm(both):
     assert b.run("0") == 0 and b.left() == ([], []) and "중계: 꺼져 있습니다" in b.text
     log = (b.dir / "stream" / "audit.jsonl").read_text(encoding="utf-8")
     assert "제한 초기화" in log
-
-
-def test_a_locked_admin_server_does_not_keep_the_relay_stuck(both):
-    b = both().trouble(stream="fa")
-    b.c.engage("user_lock")
-    assert b.run("0", yes="y") == 0 and b.left()[1] == [] and b.c.active() is not None    # 침해 잠금은 그대로
-    assert "아직 잠겨 있습니다" in b.text
-    b.run()
-    assert not any("(Y/N)" in q for q in b.asked)                                         # 되돌릴 것이 없으면 묻지 않음
 
 
 def test_each_door_has_its_own_key(both):

@@ -37,6 +37,7 @@ NOT_READY = "이 PC 에 학번·비밀번호가 저장돼 있지 않아 로그�
 REASON = {
     "not_tailnet": "Tailscale 망 밖에서 들어온 접속입니다. 이 기기에서 Tailscale 을 켜고 다시 여세요.",
     "unknown_device": "이 기기가 송출하는 PC 의 Tailscale 기기 목록에 없거나 허용되지 않았습니다.",
+    "blocked": "송출하는 PC 에서 이 기기를 차단했습니다.",
     "tailscale_down": "송출하는 PC 의 Tailscale 이 꺼져 있어 기기를 확인할 수 없습니다.",
 }
 WRONG = {"student": "학번 또는 비밀번호가 맞지 않습니다.", "pc": "Windows 사용자명 또는 비밀번호가 맞지 않습니다.",
@@ -112,13 +113,19 @@ class Gate:
         self.alarm = alarm or StreamAlarm(state, now=now)
         self.audit = Audit(folder(state) / "audit.jsonl" if state is not None else None, now=now)
         self._devices = checks.DeviceList()
-        self._device = device_check or (lambda ip: checks.check_device(ip, self._devices, allowed=allowed))
+        self.allowed = list(allowed)                          # 서버 PC 창에서 바꾸면 바로 적용
+        self._check_ip = device_check or (lambda ip: checks.check_device(ip, self._devices, allowed=self.allowed))
         self._student, self._pc, self._on_alarm = student_check, pc_check, on_alarm
         self._busy = threading.Lock()
 
     # -- 상태 --------------------------------------------------------------------
     def _step(self, s: Session) -> str:
         return "totp" if s.step == "done" and self.alarm.on and s.cleared != self.alarm.id else s.step
+
+    def _device(self, ip: str) -> checks.DeviceResult:
+        """기기 목록 + 이 중계에서 차단한 기기(목록을 못 읽을 때도 IP 로는 막음)."""
+        d = self._check_ip(ip)
+        return checks.DeviceResult(False, ip, reason="blocked") if self.alarm.blocked(ip, d.name) else d
 
     def _enter(self, ticket: str, ip: str, *, touch: bool = True) -> tuple[Session, checks.DeviceResult]:
         """요청마다 기기부터 다시 확인."""
@@ -135,7 +142,7 @@ class Gate:
 
     def look(self, ticket: str, ip: str) -> View:
         s, d = self._enter(ticket, ip)
-        if not d.ok and d.reason != "tailscale_down" and self.alarm.note("odd"):
+        if not d.ok and d.reason not in ("tailscale_down", "blocked") and self.alarm.note("odd"):
             self.ring(f"확인되지 않는 접속이 10분 안에 {AL.ODD_MAX}번")
         return self._view(s, d, ticket)
 
@@ -230,12 +237,9 @@ class Gate:
 
     def console(self, req: dict) -> dict:
         """서버 PC 의 admin_unlock.bat 이 시키는 것. 확인은 여기서 스스로 함. 웹으로는 닿지 않음."""
-        if req.get("op") == "limits":
-            return {"ok": True, **limits.view(self.alarm, self.keeper)}
-        if req.get("op") == "maintain":
-            with self._busy:
-                return limits.maintain(req, self.alarm, self.keeper, self.audit, self._student)
-        return {"ok": False, "message": "모르는 명령"}
+        with self._busy:
+            return limits.console(req, alarm=self.alarm, gk=self.keeper, audit=self.audit, student=self._student,
+                                  allowed=self.allowed)
 
     def logout(self, ticket: str, ip: str) -> None:
         if self.keeper.has(ticket):

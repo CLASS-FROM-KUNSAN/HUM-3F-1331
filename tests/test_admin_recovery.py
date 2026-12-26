@@ -314,7 +314,7 @@ class Server(PC):
             return pick if "번호(" in q else SID if "학번" in q else self.code() if code is None else code
         return unlock.Unlocker(self.dir, "o", "r", self.dir, ask=ask, hidden=lambda q: pw, say=self.says.append,
                                secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t,
-                               notify=lambda k, t: self.alerts.append(k)).run()
+                               notify=lambda k, t: self.alerts.append(k)).maintain()
 
 
 @pytest.fixture
@@ -342,7 +342,7 @@ def test_counters_and_waits_are_cleared_with_one_app_code(srv):
     assert "Windows 가 계정을" in s.text
     assert s.audit.recent(1)[0]["event"] == "제한 초기화"
     s.says.clear()
-    assert s.run() == 0 and "되돌릴 것도 없습니다" in s.text
+    assert s.run() == 0 and "되돌릴 것이 없습니다" in s.text
 
 
 def test_without_an_app_counters_take_the_student_password_but_an_alarm_does_not(srv):
@@ -395,7 +395,7 @@ def test_with_the_server_off_only_the_alarm_and_blocks_remain(tmp_path):
 
     def run(code):
         return unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda q: "1" if "번호(" in q else code,
-                               say=pc.says.append, secret=lambda: KEY, pepper=lambda: "", now=lambda: pc.t).run()
+                               say=pc.says.append, secret=lambda: KEY, pepper=lambda: "", now=lambda: pc.t).maintain()
     assert run("000000") == 1 and pc.alarm.on
     assert run(pc.code()) == 0 and not pc.alarm.on and "꺼져 있습니다" in pc.text
 

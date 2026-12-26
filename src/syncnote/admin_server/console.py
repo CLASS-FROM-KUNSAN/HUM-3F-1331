@@ -21,6 +21,7 @@ from ..logging_setup import get as get_logger
 
 log = get_logger("admin_server.console")
 MAX_REQ = 16 * 1024
+MAX_RES = 512 * 1024          # 접속·기기 목록이 길 수 있음
 
 
 def path_of(state_dir: Path, server: str = "admin_server") -> Path:
@@ -79,7 +80,7 @@ def ask(state_dir: Path, req: dict, *, timeout: float = 120, server: str = "admi
             conn.send_bytes(json.dumps(req).encode("utf-8"))
             if not conn.poll(timeout):
                 raise ConnectionError("본체가 답하지 않습니다")
-            return json.loads(conn.recv_bytes(MAX_REQ))
+            return json.loads(conn.recv_bytes(MAX_RES))
     except (OSError, ValueError, KeyError, EOFError, AuthenticationError) as exc:
         raise ConnectionError(("중계 송출" if server == "stream" else "관리 서버 본체") + "에 닿지 않습니다(실행 중인지 확인)") from exc
 

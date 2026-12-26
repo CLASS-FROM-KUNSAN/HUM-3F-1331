@@ -1,4 +1,4 @@
-"""틀린 횟수 때문에 막힌 것을 한 모양으로 보고 되돌리기(서버 PC 의 admin_unlock.bat, 잠겨 있지 않을 때).
+"""서버 PC 의 admin_unlock.bat 이 시키는 일의 서버 쪽: 막힌 것 되돌리기(아래 표) · 접속 끊기 · 경보 켜기 · 기기 허용과 차단.
 
 관리 서버와 중계(stream/gate.py)가 같이 씁니다. 상태는 서버마다 따로이고, 확인도 서버마다 스스로 합니다.
 
@@ -64,28 +64,108 @@ def apply(what: list[str], alarm: Alarm, gk: Gatekeeper | None) -> None:
             alarm.unblock(b.get("ip", ""))
 
 
-def maintain(req: dict, alarm: Alarm, gk: Gatekeeper, audit: Audit, student: Callable[[str, str], bool]) -> dict:
-    """떠 있는 서버가 할 일. 창(admin_unlock.bat)이 한 말을 믿지 않고 여기서 다시 확인함."""
-    what = req.get("what")
-    if not isinstance(what, list) or not what or not all(w in WHAT for w in what):
-        return {"ok": False, "message": "모르는 항목"}
+def prove(req: dict, alarm: Alarm, gk: Gatekeeper, student: Callable[[str, str], bool], *, app_only: bool) -> tuple[str, dict | None]:
+    """창(admin_unlock.bat)이 넘긴 코드나 비밀번호를 서버가 스스로 확인 → (확인한 방법, 거절 답)."""
     wait = gk.locked(*CONSOLE)
     if wait:
-        return {"ok": False, "message": f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요."}
+        return "", {"ok": False, "message": f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요."}
     if alarm.configured():
         how, ok = "인증 앱", alarm.verify(str(req.pop("code", "")))
-    elif APP_ONLY & set(what):
-        return {"ok": False, "message": "인증 앱 코드로만 할 수 있습니다. " + SETUP_HINT}
+    elif app_only:
+        return "", {"ok": False, "message": "인증 앱 코드로만 할 수 있습니다. " + SETUP_HINT}
     else:
         try:
             how, ok = "학번·비밀번호", student(str(req.pop("id", "")), str(req.pop("password", "")))
         except checks.NotConfigured as exc:
-            return {"ok": False, "message": str(exc)}
+            return "", {"ok": False, "message": str(exc)}
     if not ok:
         gk.fail(*CONSOLE)
-        return {"ok": False, "miss": True}
+        return "", {"ok": False, "miss": True}
     gk.passed(*CONSOLE)
+    return how, None
+
+
+def maintain(req: dict, alarm: Alarm, gk: Gatekeeper, audit: Audit, student: Callable[[str, str], bool]) -> dict:
+    """막힌 것 되돌리기."""
+    what = req.get("what")
+    if not isinstance(what, list) or not what or not all(w in WHAT for w in what):
+        return {"ok": False, "message": "모르는 항목"}
+    how, no = prove(req, alarm, gk, student, app_only=bool(APP_ONLY & set(what)))
+    if no:
+        return no
     words = " · ".join({"fails": "틀린 횟수", "alarm": "경보", "unblock": "기기 차단"}[w] for w in WHAT if w in what)
     apply(what, alarm, gk)
     audit.add("제한 초기화", detail=f"{words} · {how} · 서버 PC")
     return {"ok": True}
+
+
+def _names(x) -> list[str] | None:
+    """기기 이름 목록. 모양이 틀리면 None."""
+    if not isinstance(x, list) or len(x) > 200 or not all(isinstance(n, str) and n.strip() and len(n) <= 100 for n in x):
+        return None
+    return list(dict.fromkeys(n.strip() for n in x))
+
+
+def _devices(req: dict, alarm: Alarm, gk: Gatekeeper, audit: Audit, student, allowed: list[str]) -> dict:
+    """허용 기기와 차단. 문을 넓히거나 다른 기기를 막는 일이라 인증 앱 코드로만."""
+    action, bad = req.get("action"), {"ok": False, "message": "기기를 잘못 골랐습니다."}
+    names, picked = _names(req.get("names")), req.get("devices")
+    if action == "allow":                                    # 빈 목록은 '모든 기기' 라는 뜻이라 따로 말해야만 받음
+        if names is None or bool(names) == (req.get("all") is True):
+            return bad
+    elif action in ("block", "unblock"):
+        if (not isinstance(picked, list) or not 0 < len(picked) <= 200
+                or not all(isinstance(d, dict) and isinstance(d.get("ip"), str) and isinstance(d.get("name"), str)
+                           and len(d["name"]) <= 100 for d in picked)
+                or (action == "block" and not all(checks.in_tailnet(d["ip"]) for d in picked))):
+            return bad
+    else:
+        return {"ok": False, "message": "모르는 항목"}
+    how, no = prove(req, alarm, gk, student, app_only=True)
+    if no:
+        return no
+    if action == "allow":
+        allowed[:] = names                                   # 다음 요청부터(듣던 접속은 5초 안에) 이 목록으로 확인
+        audit.add("허용 기기", detail=f"{', '.join(names) or '모든 기기'} · {how} · 서버 PC")
+        return {"ok": True}
+    for d in picked:
+        if action == "block":
+            alarm.block(d["ip"], d["name"])
+            gk.drop_device(d["ip"], d["name"])
+        else:
+            alarm.unblock(d["ip"])
+        audit.add("기기 차단" if action == "block" else "기기 차단 해제", detail=f"{d['name'] or d['ip']} · {how} · 서버 PC")
+    return {"ok": True}
+
+
+OPS = ("limits", "maintain", "drop", "ring", "devices")
+
+
+def console(req: dict, *, alarm: Alarm, gk: Gatekeeper, audit: Audit, student: Callable[[str, str], bool],
+            allowed: list[str]) -> dict:
+    """서버 PC 창이 시키는 것(op 는 OPS). 두 서버가 같이 쓰고, 상태는 넘겨받은 그 서버 것만 고침.
+
+    접속 끊기와 경보 켜기는 막는 쪽이라 코드를 묻지 않습니다(관리 화면의 '다른 접속 끊기' 와 같은 규칙)."""
+    op = req.get("op")
+    if op == "limits":
+        return {"ok": True, **view(alarm, gk), "sessions": gk.listing()[:200], "allowed": list(allowed)}
+    if op == "maintain":
+        return maintain(req, alarm, gk, audit, student)
+    if op == "devices":
+        return _devices(req, alarm, gk, audit, student, allowed)
+    if op == "drop":
+        ids = req.get("ids")
+        if not isinstance(ids, list) or not all(isinstance(i, str) and len(i) == 8 for i in ids):
+            return {"ok": False, "message": "접속을 잘못 골랐습니다."}
+        gone = gk.drop(ids)
+        for s in gone:
+            audit.add("접속 끊기", device=s.device_name, ip=s.ip, detail="서버 PC")
+        return {"ok": True, "dropped": len(gone)}
+    if op == "ring":
+        if not alarm.configured():                           # 켜면 아무도 못 들어오고 끄지도 못함
+            return {"ok": False, "message": "인증 앱이 없으면 경보를 켤 수 없습니다(끌 방법이 없음). " + SETUP_HINT}
+        if alarm.ring("서버 PC 에서 직접 켬"):
+            gk.end_grants()
+            audit.add("경보", ok=False, detail="서버 PC 에서 직접 켬")
+        return {"ok": True}
+    return {"ok": False, "message": "모르는 명령"}
