@@ -5,7 +5,7 @@ import re
 import pytest
 
 from syncnote import alfred
-from syncnote.admin_server.server import APPS, STATIC
+from syncnote.admin_server.core import APPS, STATIC
 
 TOKENS = dict(re.findall(r"--([\w-]+):\s*([^;]+);", (STATIC / "tokens.css").read_text(encoding="utf-8")))
 UI = re.sub(r"/\*.*?\*/", "", (STATIC / "ui.css").read_text(encoding="utf-8"), flags=re.S)

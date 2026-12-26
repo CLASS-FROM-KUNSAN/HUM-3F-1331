@@ -469,17 +469,17 @@ def run(c, action, **opts):
 
 
 def test_every_api_needs_the_gate_and_rechecks_device(web):
-    from syncnote.admin_server import server
+    from syncnote.admin_server import core
     c = Client(web.server_address[1])
     c.req("GET", "/api/gate")
-    for p in server.API_GET:
+    for p in core.API_GET:
         assert c.req("GET", p).status == 401
-    for p in server.API_POST:
+    for p in core.API_POST:
         assert c.req("POST", p, {}).status == 401
     assert web.x["calls"] == [] and web.x["cfg"].read_text(encoding="utf-8") == TOML
     c = enter(web)
     assert c.req("GET", "/api/overview").status == 200
-    for p in server.API_POST:
+    for p in core.API_POST:
         assert c.req("POST", p, {}, origin="http://evil.example").status == 400
     web.x["device"]["r"] = checks.DeviceResult(False, "127.0.0.1", reason="unknown_device")
     assert c.req("GET", "/api/overview").status == 401            # 기기가 목록에서 빠지면 바로 끊김
@@ -828,8 +828,8 @@ def test_revoke_others_and_audit(web):
 def test_static_files_exist_and_have_no_inline_script():
     import re
 
-    from syncnote.admin_server import server
-    for name in [*server.STATIC_FILES, *server.APPS.values(), "gate.html"]:
-        text = (server.STATIC / name).read_text(encoding="utf-8")
+    from syncnote.admin_server import core
+    for name in [*core.STATIC_FILES, *core.APPS.values(), "gate.html"]:
+        text = (core.STATIC / name).read_text(encoding="utf-8")
         if name.endswith(".html"):                                # CSP default-src 'self'
             assert not re.search(r"<script(?![^>]*src=)|<style|\sstyle=|\son\w+=", text), name
