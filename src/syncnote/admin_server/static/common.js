@@ -44,9 +44,8 @@ function askApproval(what){
     box.append(l,i);a.append(again,no,go);f.append(h,p,n,link,make,box,e,a);d.append(f);document.body.append(d);
     let ok=false,byToken=false;
     /* 입력칸 하나를 코드용/토큰용으로 바꿔 씀 */
-    const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
+    const mode=t=>{byToken=t;make.hidden=!t;link.hidden=true;link.textContent="GitHub에서 코드 보기";l.textContent=t?"GitHub 토큰 (classic, repo + workflow)":"승인 코드 8자리";
       i.type=t?"password":"text";i.inputMode=t?"text":"numeric";i.autocomplete=t?"off":"one-time-code";i.maxLength=t?255:8;i.spellcheck=false;go.textContent=t?"토큰 확인":"승인"};
-    /* 토큰으로 승인된 뒤: 폐기하라고 알리고, 확인을 눌러야 작업을 이어 감 */
     /* 토큰으로 승인된 뒤: 서버가 그 토큰을 자동 폐기한 결과를 알림. 확인을 못 했으면 직접 지우라고 안내 */
     const revoke=r=>{
       ok=true;showApproval(r.approved);make.textContent="토큰 목록 열기";make.href="https://github.com/settings/tokens";
@@ -70,7 +69,7 @@ function askApproval(what){
       note("info","GitHub 취약점 보고에 코드를 올리는 중…");
       const r=await call("/api/approve/request",{});again.disabled=false;
       if(r.status===502&&r.data.token){
-        mode(true);note("bad",`${failText(r)} 대신 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 만료일은 가장 짧게 고르세요.`);
+        mode(true);note("bad",`${failText(r)} 대신 ${r.data.owner}/${r.data.repo} 소유자의 토큰으로 확인할 수 있습니다. 넣은 토큰은 확인한 뒤 바로 폐기하며 되돌릴 수 없습니다. 다른 곳에서 쓰는 토큰 말고 새로 만들어 넣으세요.`);
         go.disabled=i.disabled=false;i.focus();return}
       if(r.status!==200){note("bad",r.status===423?locked(r):failText(r));return}
       note("ok",`코드를 올렸습니다. 저장소 관리자만 볼 수 있고 ${Math.ceil(r.data.expires_in/60)}분 안에 한 번 쓸 수 있습니다.`);
@@ -79,13 +78,16 @@ function askApproval(what){
     const send=async()=>{
       if(go.disabled)return; if(ok){d.close();return}
       const code=i.value.trim();if(!code){say(byToken?"토큰을 붙여 넣으세요.":"승인 코드를 입력하세요.");i.focus();return}
-      go.disabled=true;const r=await (byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";
+      go.disabled=true;if(byToken){link.hidden=true;go.textContent="확인하고 폐기하는 중…"}
+      const r=await (byToken?call("/api/approve/token",{token:code}):call("/api/approve",{code}));go.disabled=false;i.value="";if(byToken)go.textContent="토큰 확인";
       if(r.status===200&&byToken){revoke(r.data);return}
       if(r.status===200){ok=true;showApproval(r.data.approved);d.close();return}
       if(r.status===401)say(`승인 코드가 맞지 않습니다. ${r.data.left}번 더 틀리면 잠깁니다.`);
       else if(r.status===423)say(locked(r));
       else if(r.status===410)say("코드가 끝났거나 다른 기기에서 새로 받았습니다. 코드를 다시 받으세요.");
       else say(failText(r));
+      if(r.data.alive){e.textContent+=" 방금 넣은 토큰은 폐기하지 않아 아직 쓸 수 있습니다. 새로 만든 것이면 토큰 목록에서 지우세요.";
+        link.textContent="토큰 목록 열기";link.href="https://github.com/settings/tokens";link.hidden=false}
       i.focus();
     };
     again.addEventListener("click",ask);go.addEventListener("click",send);no.addEventListener("click",()=>d.close());

@@ -191,17 +191,17 @@ def make_server(host: str, port: int, *, label: str, gatekeeper: Gatekeeper,
                         audit.add("소유자 토큰", ok=False, detail="확인 실패", **who)
                         left, lock = gatekeeper.fail(self.ip, "approve") if exc.counts else (0, 0)
                         if lock:
-                            return self._json(423, {"retry_after": lock})
-                        return self._json(422, {"error": "token", "message": str(exc)})
+                            return self._json(423, {"retry_after": lock, "alive": exc.alive})
+                        return self._json(422, {"error": "token", "message": str(exc), "alive": exc.alive})
                     finally:
                         data.clear()                     # 토큰을 더 들고 있지 않음
                     gatekeeper.passed(self.ip, "approve")
-                    gatekeeper.approve(s)
                     s.wants, s.token_open = "", False
                     try:                                 # 인증에 쓴 토큰은 바로 자동 폐기
                         revoked = token_revoke(tok)
                     finally:
                         tok = ""
+                    gatekeeper.approve(s)                # 폐기를 기다린 시간이 5분에서 빠지지 않게 마지막에
                     word = {owner_token.REVOKED: "자동 폐기됨", owner_token.REQUESTED: "폐기 요청됨"}.get(revoked, "폐기 실패")
                     audit.add("소유자 토큰", detail=f"{who_is.login} 확인 · 5분 승인 · {word}", **who)
                     return self._json(200, {"approved": gatekeeper.approved(s), "login": who_is.login,

@@ -427,16 +427,16 @@ def web(tmp_path):
         return subprocess.Popen([sys.executable, "-c", code], **kw)
 
     runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
-    gh, api, revoked = FakeGitHub(), FakeApi(), []
+    gh, api, revoked, slow = FakeGitHub(), FakeApi(), [], []
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
                     alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
                     approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit,
                     token_check=lambda t, o, r: owner_token.verify(t, o, r, http=api, server_token=lambda: SERVER_TOKEN),
-                    token_revoke=lambda t: revoked.append(t) or owner_token.REVOKED)
+                    token_revoke=lambda t: [f() for f in slow] and None or revoked.append(t) or owner_token.REVOKED)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "api": api, "revoked": revoked, "gk": gk,
+    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "api": api, "revoked": revoked, "slow": slow, "gk": gk,
            "audit": audit, "runner": runner}
     yield s
     runner.stop()
@@ -589,8 +589,30 @@ def test_failed_owner_token_is_not_revoked(web):
     run(c, "login")
     c.req("POST", "/api/approve/request", {})
     web.x["api"].user = {"id": 8, "login": "someone"}
-    assert c.req("POST", "/api/approve/token", {"token": TOKEN}).status == 422
+    r = c.req("POST", "/api/approve/token", {"token": TOKEN})
+    assert r.status == 422 and r.json["alive"] is True                                   # 직접 지우라고 안내
     assert web.x["revoked"] == []                                                        # 남의 토큰일 수 있음
+
+
+def test_dead_or_server_tokens_are_not_called_alive():
+    api = FakeApi()
+    api.status["user"] = 401
+    for tok, mine in ((TOKEN, ""), (TOKEN, TOKEN), ("nope", "")):
+        with pytest.raises(owner_token.TokenError) as e:
+            owner_token.verify(tok, "o", "r", http=api, server_token=lambda mine=mine: mine)
+        assert e.value.alive is False
+
+
+def test_waiting_for_revocation_does_not_shorten_the_approval(web):
+    c, gk = enter(web), web.x["gk"]
+    web.x["gh"].down = True
+    run(c, "login")
+    c.req("POST", "/api/approve/request", {})
+    real, off = gk.now, [0]
+    gk.now = lambda: real() + off[0]
+    web.x["slow"].append(lambda: off.__setitem__(0, 90))
+    r = c.req("POST", "/api/approve/token", {"token": TOKEN})
+    assert r.status == 200 and r.json["approved"] >= gate.APPROVE_SEC - 5
 
 
 def test_revoke_confirms_with_github_and_never_raises():
@@ -601,11 +623,26 @@ def test_revoke_confirms_with_github_and_never_raises():
     assert got == owner_token.REVOKED and posts == [TOKEN] and len(sleeps) == 2
     assert owner_token.revoke(TOKEN, post=lambda t: 202, http=lambda p, t: (200, {}, {}),
                               sleep=lambda s: None) == owner_token.REQUESTED
-    assert owner_token.revoke(TOKEN, post=lambda t: 422, http=lambda p, t: (401, {}, {})) == owner_token.FAILED
+    assert owner_token.revoke(TOKEN, post=lambda t: 422, http=lambda p, t: (200, {}, {})) == owner_token.FAILED
 
     def boom(t):
         raise RuntimeError(f"offline {t}")
-    assert owner_token.revoke(TOKEN, post=boom) == owner_token.FAILED
+    assert owner_token.revoke(TOKEN, post=boom, http=lambda p, t: (200, {}, {}), sleep=lambda s: None) == owner_token.FAILED
+    # 답을 못 받았어도 GitHub 가 이미 폐기했으면 폐기된 것
+    assert owner_token.revoke(TOKEN, post=boom, http=lambda p, t: (401, {}, {}), sleep=lambda s: None) == owner_token.REVOKED
+    for first in (0, 500):                                       # 끊김·GitHub 오류면 한 번 더, 거절(422)이면 그만
+        n = []
+
+        def flaky(t, first=first, n=n):
+            n.append(t)
+            if len(n) == 1 and not first:
+                raise RuntimeError("reset")
+            return first if len(n) == 1 else 202
+        assert owner_token.revoke(TOKEN, post=flaky, http=lambda p, t: (401, {}, {}), sleep=lambda s: None) == "revoked"
+        assert len(n) == 2
+    n = []
+    owner_token.revoke(TOKEN, post=lambda t: n.append(t) or 422, http=lambda p, t: (200, {}, {}))
+    assert len(n) == 1
 
     def down(p, t):
         raise RuntimeError(f"offline {t}")
