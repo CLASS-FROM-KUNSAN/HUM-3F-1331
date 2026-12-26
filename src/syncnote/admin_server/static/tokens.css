@@ -1,0 +1,23 @@
+/* 디자인 값은 여기에만 적습니다. ui.css 는 이 이름만 씁니다(tests/test_admin_design.py 가 확인).
+   색은 alfred/admin_window.ui 와 같은 값입니다. 뜻과 쓰임은 docs/DESIGN.md. */
+:root{
+  /* 바탕 */
+  --bg:#0e1524; --surface:#151e30; --raised:#22304b; --inset:#0a101d;
+  --line:#26324a; --line-strong:#5a6c8e;            /* 입력·버튼 테두리는 대비 3:1 이 필요해 Qt 보다 밝음 */
+  --text:#e6ebf5; --text-2:#9fb0ca; --text-off:#74849f; --on-fill:#ffffff;
+  /* 뜻이 있는 색: 바탕 · 선 · 글자 · 채움 · 채움(올렸을 때) */
+  --info-bg:#17233c; --info-line:#3b82f6; --info-text:#93c5fd; --info-fill:#2563eb; --info-fill-2:#1d4ed8;
+  --ok-bg:#10261f;   --ok-line:#24543f;   --ok-text:#86efac;   --ok-fill:#174a31;
+  --warn-bg:#2a1d0c; --warn-line:#a16207; --warn-text:#fcd34d; --warn-fill:#b45309; --warn-fill-2:#92400e;
+  --bad-bg:#2a1620;  --bad-line:#c2414b;  --bad-text:#fca5a5;  --bad-fill:#5c1c26; 
+  /* 글자 5단계 */
+  --fs-xs:13px; --fs-s:14px; --fs-m:16px; --fs-l:20px; --fs-xl:24px;
+  --font:"Malgun Gothic","Apple SD Gothic Neo","Noto Sans CJK KR","Noto Sans KR",system-ui,sans-serif;
+  --mono:"D2Coding",Consolas,"Malgun Gothic",ui-monospace,monospace;
+  /* 간격 6단계(4의 배수) · 모서리 3단계 */
+  --s1:4px; --s2:8px; --s3:12px; --s4:16px; --s5:24px; --s6:32px;
+  --r-s:4px; --r-m:8px; --r-l:12px; --r-full:999px;
+  /* 크기 */
+  --tap:44px; --badge:28px; --check:20px; --stripe:4px; --log-h:260px; --axis:44px;
+  --w-form:460px; --w-page:780px; --w-week:1080px; --w-action:176px; --w-num:104px;
+}

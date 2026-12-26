@@ -1826,6 +1826,126 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         record=record, upload=upload, remote=remote, forget=forget)
 
 
+def cmd_admin_server(args) -> int:
+    """상시 관리 서버(Tailscale 망 안, 3중 게이트). 꺼져 있으면 바로 0."""
+    from .admin_server import server
+
+    cfg, layout = _load(args)
+    if getattr(args, "owner_token", False):
+        from .admin_server import console
+        return console.owner_token_cli(layout.state)
+    return server.run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
+
+
+def _admin_notifier(cfg):
+    from .admin_server import notify, report, server
+
+    owner, repo = server.admin_repo(cfg)
+    n = notify.Notifier(report.ReportCode(owner, repo), owner, repo)
+
+    def tell(kind: str, text: str) -> None:
+        got = n(kind, text)
+        print("GitHub 비공개 알림을 남겼습니다." if got["advisory"] else "GitHub 비공개 알림을 남기지 못했습니다(로그 확인).")
+    return tell
+
+
+def _admin_sweep(cfg, layout) -> None:
+    """자격 증명 관리자에서 인증 앱·보안 질문 값이 지워졌으면 남은 짝을 치우고 알림(사람이 실행한 창에서만)."""
+    import time
+
+    from .admin_server import alarm, audit, control, leftover, local, recovery
+
+    if not local.person_here():
+        return
+    recovery.use_window()                              # 보안 질문은 창에서 고르고 답함(못 열면 이 창에서)
+    a, tell = alarm.Alarm(alarm.path_of(layout.state)), _admin_notifier(cfg)
+
+    def ring(why: str) -> None:
+        a.ring(why)
+        tell("alarm", f"서버 PC: {why}. 남은 보안 질문을 치우고 경보를 켰습니다. 직접 한 일이 아니면 그 PC 를 확인하세요.")
+    try:
+        said = leftover.Sweeper(layout.state, a, recovery.Recovery(layout.state, now=time.time),
+                                control.Control(layout.state), audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+                                ring=ring, tell=lambda t: tell("security", t)).run()
+    except Exception as exc:  # noqa: BLE001 — 정리 실패로 원래 하려던 일을 막지 않음
+        print(f"지워진 자격 증명을 정리하지 못했습니다: {exc}")
+        return
+    if said:
+        print(said)
+
+
+def cmd_admin_totp(args) -> int:
+    """관리 서버 인증 앱 등록 · 보안 질문 · 경보 해제(서버 PC 에서만)."""
+    import time
+
+    from .admin_server import alarm, control, enroll, local, recovery
+
+    cfg, layout = _load(args)
+    if args.offer and not bool((cfg.get("admin_server", {}) or {}).get("enabled", True)):
+        return 0
+    _admin_sweep(cfg, layout)
+    try:
+        rc = enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
+                        recovery.Recovery(layout.state, now=time.time),
+                        local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                        offer=args.offer, reset=args.reset, known=(str(cfg.get("eclass.username", "") or ""),))
+        _admin_sweep(cfg, layout)                      # 방금 등록했으면 등록한 계정을 적어 둠
+        return rc
+    except (KeyboardInterrupt, EOFError):              # 입력이 없는 창(Windows 의 NUL 은 터미널처럼 보임)
+        print("\n그만두었습니다. 등록하려면 서버 PC 에서 scripts\\doctor.bat 을 실행하세요.")
+        return 0 if args.offer else 1
+
+
+def cmd_admin_totp_reset(args) -> int:
+    """인증 앱을 잃어버렸을 때 등록 지우기(서버 PC 에서만): 보안 질문에 모두 맞아야 함."""
+    import time
+
+    from .admin_server import alarm, audit, control, recovery, totp_reset
+
+    cfg, layout = _load(args)
+    tell = _admin_notifier(cfg)
+    _admin_sweep(cfg, layout)
+    try:
+        return totp_reset.Resetter(
+            alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
+            recovery.Recovery(layout.state, now=time.time), audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+            alert=lambda t: tell("security", t), known=(str(cfg.get("eclass.username", "") or ""),)).run()
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다.")
+        return 1
+
+
+def cmd_admin_unlock(args) -> int:
+    """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함.
+    잠겨 있지 않으면 틀린 횟수 · 경보 · 기기 차단 되돌리기."""
+    from .admin_server import server, unlock
+
+    if sys.stdin is None or not sys.stdin.isatty():
+        print("사람이 서버 PC 의 창에서 직접 실행해야 합니다: scripts\\admin_unlock.bat")
+        return 1
+    cfg, layout = _load(args)
+    owner, repo = server.admin_repo(cfg)
+    _admin_sweep(cfg, layout)
+    try:
+        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 바꾼 것이 없습니다.")
+        return 1
+
+
+def cmd_admin_audit(args) -> int:
+    """관리 서버 활동 기록의 봉인 사슬 점검(서버 PC). 0 정상 · 1 어긋남 · 2 점검하지 못함."""
+    from .admin_server import audit_check, server
+
+    cfg, layout = _load(args)
+    owner, repo = server.admin_repo(cfg)
+    try:
+        return audit_check.run(layout.state, owner, repo, new_chain=args.new_chain, offline=args.offline)
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다. 기록은 그대로입니다.")
+        return 2
+
+
 def cmd_record_guard(args) -> int:
     """녹화 지킴이: 녹화 중이 아닐 때 몇 분마다 녹화 파일을 확인하고 못 올린 것을 올립니다."""
     from .recorder import guard as G
@@ -3191,6 +3311,31 @@ def build_parser() -> argparse.ArgumentParser:
         dest="sub", required=True)
     tt.add_parser("edit", help="PySide6 편집기로 [[recording.timetable]] 편집").set_defaults(
         func=cmd_timetable_edit)
+
+    p = sub.add_parser("admin-server", help="상시 관리 서버(Tailscale 망 안, 3중 게이트)")
+    p.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올리고 끝냄")
+    p.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
+    p.add_argument("--owner-token", action="store_true",
+                   help="승인을 기다리는 접속을 서버 PC 에서 소유자 토큰으로 승인(웹을 거치지 않음)")
+    p.set_defaults(func=cmd_admin_server, lenient_config=True)   # 설정이 틀려도 관리 서버는 뜸
+
+    p = sub.add_parser("admin-totp", help="관리 서버 인증 앱(TOTP) 등록 · 경보 해제")
+    p.add_argument("--offer", action="store_true", help="setup·doctor 용: 등록할지 먼저 물음")
+    p.add_argument("--reset", action="store_true", help="폰을 바꿀 때: 지금 코드를 넣고 새로 등록(잃어버렸으면 admin-totp-reset)")
+    p.set_defaults(func=cmd_admin_totp, lenient_config=True)
+
+    p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
+    p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
+
+    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 틀린 횟수 되돌리기(scripts\\admin_unlock.bat)")
+    p.add_argument("--new-app", action="store_true", help="잠겼는데 폰도 잃어버렸을 때: 나머지 세 가지와 보안 질문을 확인한 뒤 새로 등록")
+    p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
+
+    p = sub.add_parser("admin-audit", help="관리 서버 활동 기록의 봉인 사슬 점검(scripts\\admin_audit.bat)")
+    p.add_argument("--offline", action="store_true", help="GitHub 앵커와 맞춰 보지 않음")
+    p.add_argument("--new-chain", action="store_true",
+                   help="어긋난 기록을 살펴본 뒤: 보관 폴더로 옮기고 새 사슬을 시작(인증 앱 코드 필요)")
+    p.set_defaults(func=cmd_admin_audit, lenient_config=True)
 
     p = rec.add_parser("guard", help="녹화 지킴이: 녹화 중이 아닐 때 녹화 파일을 확인하고 못 올린 것을 올림")
     p.add_argument("--once", action="store_true", help="한 번만 확인하고 끝냄")

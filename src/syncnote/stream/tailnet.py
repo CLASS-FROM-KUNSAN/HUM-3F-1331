@@ -101,13 +101,49 @@ def parse_status(data: dict) -> Node:
     )
 
 
-def status(exe: str) -> Node:
+@dataclass(frozen=True)
+class Device:
+    """tailnet 기기 목록의 한 줄(관리 서버의 기기 게이트가 접속 IP 를 이름과 맞춰 봄)."""
+
+    name: str               # 표시 이름: DNSName 첫 마디(없으면 HostName)
+    host_name: str
+    dns_name: str
+    ips: tuple[str, ...]
+    online: bool
+    is_self: bool = False
+
+
+def _device(entry: dict, *, is_self: bool = False) -> Device | None:
+    ips = tuple(str(ip) for ip in (entry.get("TailscaleIPs") or []))
+    if not ips:
+        return None
+    dns = str(entry.get("DNSName", "")).rstrip(".")
+    host = str(entry.get("HostName", ""))
+    return Device(name=(dns.split(".")[0] if dns else host) or host or ips[0], host_name=host,
+                  dns_name=dns, ips=ips, online=bool(entry.get("Online", False)), is_self=is_self)
+
+
+def parse_devices(data: dict) -> list[Device]:
+    """`tailscale status --json` 의 Self + Peer → 기기 목록(순수 함수). Self 가 앞."""
+    out: list[Device] = []
+    if (d := _device(data.get("Self") or {}, is_self=True)) is not None:
+        out.append(d)
+    for entry in (data.get("Peer") or {}).values():
+        if isinstance(entry, dict) and (d := _device(entry)) is not None:
+            out.append(d)
+    return out
+
+
+def status_json(exe: str) -> dict:
     proc = _run(exe, "status", "--json")
     try:
-        data = json.loads(proc.stdout or "{}")
+        return json.loads(proc.stdout or "{}")
     except json.JSONDecodeError as exc:
         raise TailscaleError(f"tailscale status 를 읽지 못했습니다: {proc.stderr.strip()[:200]}") from exc
-    return parse_status(data)
+
+
+def status(exe: str) -> Node:
+    return parse_status(status_json(exe))
 
 
 # ---------------------------------------------------------------------------

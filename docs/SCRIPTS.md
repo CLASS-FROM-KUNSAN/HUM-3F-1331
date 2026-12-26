@@ -84,6 +84,8 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `vault_wizard_selftest.ps1` | 위 드라이버 자체 시험(설치·삭제 없음, VeraCrypt 가 이미 설치된 PC 에서). 다른 창이 앞에 있는 상태로 유지보수 화면 → 취소 확인 팝업 → Finish 화면까지 드라이버의 함수로 눌러 보고 확인. `-Msi <msi>` |
 | (멈춤·보이지 않는 데스크톱) | 설치 창이 멈추면(화면 변화 없음 `-TimeoutSec`, 누를 게 없는 창이 `-UnknownStuckSec`(60초) 넘게, 45분 상한) **설치 창만** `PrintWindow` 로 찍어(화면의 다른 부분은 안 찍음) 창 글자와 함께 남기고 우리가 띄운 설치를 끝냄(Windows Installer 가 롤백) → 종료 코드 5 → 파이썬이 PNG 를 GitHub 릴리스 `diagnostics` 에 올리고 이슈 `SYS.DISK.VAULT_INSTALL_STUCK`(사용자 결정 2026-12-15). `-HiddenDesktop` / `SYNCNOTE_WIZARD_HIDDEN_DESKTOP=1` 이면 `CreateDesktop` 으로 만든 보이지 않는 데스크톱에서 실제 설치 창을 띄워 진행 — 사용자 화면에는 아무것도 안 뜸(실측), UAC 는 그대로 보임. 그 데스크톱의 출력은 `<로그>.child.txt`, 끝나면 거기 남은 설치는 끝냄. |
 | `vault_reaper_task.ps1` | VeraCrypt 가 `/silent` 여도 오류 대화상자를 띄우고 멈추는데, 부모가 죽으면 VeraCrypt 메모리 보호 때문에 같은 사용자도 못 죽임(실측 Access is denied). 그래서 **SYSTEM** 작업 `\Sync Note\VaultReaper` 를 등록(관리자, VeraCrypt 설치 직후 또는 `_vault_step.bat`). 실행 내용은 파일이 아닌 작업 안 내장 명령(사용자가 레포를 고쳐 SYSTEM 으로 실행 못 하게), 일반 사용자는 **실행만**(지킴이가 필요할 때 깨움), 10분마다·부팅 때도. `/silent` 로 우리가 띄웠고 부모가 죽었거나 20분 넘은 `VeraCrypt*.exe` 만 죽임. 기록 `%ProgramData%\sync-noteault_reaper.log`(명령줄=암호는 안 남김). |
+| `admin_web_task.ps1` | 관리 서버의 웹 쪽을 **LOCAL SERVICE** 작업 `\Sync Note\AdminWeb` 으로 분리(관리자, 손으로 한 번). 비밀을 쓰는 본체(`AdminServer`)는 이 사용자에 남음. `-Deny "폴더"` 로 데이터 폴더를 막고 `-Remove` 로 되돌림. 자세히: [ADMIN_SERVER.md](ADMIN_SERVER.md) "권한 분리". |
+| `admin_web_guard.ps1` | 분리한 웹 쪽 확인·잠금·복구. `-Check`(관리자 필요 없음: 설치 파일 해시·폴더 권한·작업 설정·방화벽·거부 ACE) · `-Lockdown` · `-Reinstall` · `-Unlock`(검사를 통과하면 웹 쪽만 다시 켬. 잠금은 `admin_unlock.bat`). 자세히: [ADMIN_COMPROMISE.md](ADMIN_COMPROMISE.md). |
 | `hidden.vbs` | 작업 스케줄러가 `.bat` 을 창 없이 띄울 때 씀. |
 
 ## 사람이 실행하는 것
@@ -92,6 +94,9 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 |---|---|
 | `setup.bat` | 최초 1회 설치(더블클릭). 가상환경 → 패키지 → Playwright 브라우저(학교망 인증서 검사면 Windows 인증서로 다시) → ffmpeg·SoX → Tailscale → config.toml → 마이크 권한. 실행되지 않는 `.venv` 는 지우지 않고 `.venv.broken-<번호>` 로 옮김. 맨 처음 Windows 판 안내(`_os_check.bat`) — **절대 멈추지 않음**, 오래된 빌드는 호환 경로로 설치. |
 | `timetable_edit.bat` | 시간표 편집기(GUI). PySide6 가 없으면 그 자리에서 설치를 물음. |
+| `admin_unlock.bat` | 잠겼으면 침해 잠금 풀기(학번·비밀번호·GitHub 토큰·인증 앱 모두, 토큰은 확인 뒤 폐기). 잠겨 있지 않으면 틀린 횟수와 막힘·경보·기기 차단 되돌리기(인증 앱 코드). 잠긴 채 폰도 잃어버렸으면 `--new-app`. [ADMIN_SERVER.md](ADMIN_SERVER.md) |
+| `admin_totp_reset.bat` | 폰을 잃어버렸을 때 인증 앱 등록 지우기. 등록할 때 정한 보안 질문에 모두 맞아야 함. 서버 PC 에서만. [ADMIN_SERVER.md](ADMIN_SERVER.md) |
+| `admin_audit.bat` | 관리 서버 활동 기록의 봉인 사슬을 점검하고 GitHub 앵커와 맞춰 봄(읽기만). `--offline` GitHub 없이 · `--new-chain` 어긋난 기록을 보관하고 새로 시작(인증 앱 코드). [ADMIN_SERVER.md](ADMIN_SERVER.md) |
 | `set_password.bat` | 비밀번호·토큰을 Windows 자격 증명 관리자에 저장(화면·파일에 안 남음). `set_password.bat 1` 처럼 번호를 주면 메뉴 없이 그 항목. |
 | `doctor.bat` | 환경 점검. 맨 처음 Windows 판 안내(`_os_check.bat`) — **절대 멈추지 않음**, 오래된 빌드는 호환 경로로 설치. doctor 는 Windows 판·빌드를 보고하고, 이슈에 붙일 인벤토리가 없거나 하루 지났으면 뒤에서 모음. |
 | `devices.bat` | 오디오 장치 목록(이름을 config.toml 에 적음). |

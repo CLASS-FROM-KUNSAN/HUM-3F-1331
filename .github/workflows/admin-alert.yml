@@ -1,0 +1,120 @@
+name: 관리 서버 경보 메일
+
+# 관리 서버(src/syncnote/admin_server/notify.py)가 경보·잠금·해제 시도 막힘 같은 민감한 일을 겪으면
+#   1) 자세한 내용은 이 저장소의 비공개 보안 권고(저장소 관리자만 봄)에 적고
+#   2) repository_dispatch 로 이 워크플로를 깨워 저장소 owner 의 메일로 짧게 한 번 더 알립니다(이중 안내).
+#
+# 공개 저장소의 워크플로 기록은 누구나 봅니다. 그래서 서버가 넘기는 값은 종류·시각·비공개 권고 주소뿐이고,
+# 메일에도 사유·IP·기기 이름을 넣지 않습니다. 자세한 것은 메일의 링크(관리자만 열림)에서 보세요.
+#
+# 저장소 Secrets(Settings → Secrets and variables → Actions → Secrets):
+#   ALERT_SMTP_HOST       메일 서버(예: smtp.gmail.com)
+#   ALERT_SMTP_PORT       465(SSL) 또는 587(STARTTLS). 비우면 465
+#   ALERT_SMTP_USER       보내는 계정
+#   ALERT_SMTP_PASSWORD   그 계정의 앱 비밀번호
+#   ALERT_MAIL_TO         (선택) 받을 주소. 비우면 owner 의 GitHub 공개 이메일
+# 메일을 못 보내면(설정 없음·공개 이메일 없음·서버 오류) 이 실행을 일부러 실패시킵니다 — GitHub 이 실행을 시킨
+# 계정(서버 PC 의 토큰 주인 = owner)에게 '워크플로 실패' 메일을 보내므로 그것이 마지막 안내가 됩니다.
+
+on:
+  repository_dispatch:
+    types: [sync-note-admin-alert]
+
+permissions:
+  contents: read            # config 의 저장소 이름을 읽으려고 체크아웃만. owner 공개 이메일은 인증 없이 읽음
+
+concurrency:
+  group: admin-alert
+  cancel-in-progress: false
+
+jobs:
+  mail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      # 알릴 저장소 = config 의 [github] owner/repo(repo_target.py). 이 파일에 저장소 이름을 적지 않습니다.
+      - name: 저장소 기준
+        id: target
+        run: echo "slug=$(PYTHONPATH=src python -m syncnote.repo_target)" >> "$GITHUB_OUTPUT"
+
+      - name: owner 에게 메일
+        env:
+          SMTP_HOST: ${{ secrets.ALERT_SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.ALERT_SMTP_PORT }}
+          SMTP_USER: ${{ secrets.ALERT_SMTP_USER }}
+          SMTP_PASSWORD: ${{ secrets.ALERT_SMTP_PASSWORD }}
+          MAIL_TO: ${{ secrets.ALERT_MAIL_TO }}
+          REPO: ${{ steps.target.outputs.slug }}
+          KIND: ${{ github.event.client_payload.kind }}
+          AT: ${{ github.event.client_payload.at }}
+          ADVISORY: ${{ github.event.client_payload.advisory }}
+        run: |
+          python3 - <<'PY'
+          import json, os, re, smtplib, ssl, sys, time, urllib.request
+          from email.message import EmailMessage
+
+          kinds = {"alarm": "경보", "lockdown": "잠금", "unlock_blocked": "잠금 해제 시도 막힘", "security": "보안 알림"}
+          env = os.environ
+          kind = kinds.get(env.get("KIND", ""), "보안 알림")      # 모르는 값은 그대로 쓰지 않음
+          repo = env.get("REPO", "")
+          if not re.fullmatch(r"[A-Za-z0-9-]+/[A-Za-z0-9._-]+", repo):
+              print("::error::config 의 저장소 이름을 읽지 못했습니다(repo_target).")
+              sys.exit(1)
+          owner = repo.split("/")[0]
+          adv = env.get("ADVISORY", "")
+          if not re.fullmatch(rf"https://github\.com/{re.escape(repo)}/security/advisories/GHSA-[a-z0-9-]+", adv):
+              adv = f"https://github.com/{repo}/security/advisories"
+          try:
+              at = time.strftime("%Y-%m-%d %H:%M", time.gmtime(int(env.get("AT", "0")) + 9 * 3600)) + " (KST)"
+          except ValueError:
+              at = "알 수 없음"
+
+          to = env.get("MAIL_TO", "").strip()
+          if not to:
+              try:
+                  req = urllib.request.Request(f"https://api.github.com/users/{owner}",
+                                               headers={"Accept": "application/vnd.github+json", "User-Agent": "sync-note-admin-alert"})
+                  to = (json.load(urllib.request.urlopen(req, timeout=20)).get("email") or "").strip()
+              except Exception as exc:
+                  print(f"::warning::owner 공개 이메일을 읽지 못함: {type(exc).__name__}")
+          host, user, pw = env.get("SMTP_HOST", ""), env.get("SMTP_USER", ""), env.get("SMTP_PASSWORD", "")
+          if not (to and host and user and pw):
+              print("::error::메일을 보낼 수 없습니다(ALERT_SMTP_* · ALERT_MAIL_TO 또는 owner 공개 이메일 확인). "
+                    "이 실행이 실패하면 GitHub 이 실패 알림 메일을 보냅니다. 비공개 보안 권고를 확인하세요.")
+              sys.exit(1)
+
+          msg = EmailMessage()
+          msg["Subject"] = f"[sync-note] 관리 서버 {kind} — 비공개 보안 권고를 확인하세요"
+          msg["From"], msg["To"] = user, to
+          msg.set_content("\n".join([
+              f"관리 서버에서 '{kind}' 이(가) 있었습니다.",
+              f"시각: {at}",
+              "",
+              "자세한 내용은 저장소 관리자만 볼 수 있는 비공개 보안 권고에 있습니다:",
+              adv,
+              "",
+              "이 메일에는 민감한 내용(사유·IP·기기 이름)을 넣지 않았습니다.",
+              "직접 한 일이 아니면 서버 PC 에서 상황을 확인하세요(잠겼으면 scripts\\admin_unlock.bat)."]))
+          port = int(env.get("SMTP_PORT") or "465")
+          ctx = ssl.create_default_context()
+          try:
+              if port == 465:
+                  with smtplib.SMTP_SSL(host, port, context=ctx, timeout=30) as s:
+                      s.login(user, pw)
+                      s.send_message(msg)
+              else:
+                  with smtplib.SMTP(host, port, timeout=30) as s:
+                      s.starttls(context=ctx)
+                      s.login(user, pw)
+                      s.send_message(msg)
+          except Exception as exc:
+              print(f"::error::메일을 보내지 못했습니다: {type(exc).__name__}")
+              sys.exit(1)
+          print("메일을 보냈습니다.")
+          PY

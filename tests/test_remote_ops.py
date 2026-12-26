@@ -100,7 +100,7 @@ def test_unknown_op_refused(tmp_path):
 
 def test_every_op_has_a_class_and_builds():
     for op in R.ALLOWED_OPS:
-        assert op in R.OP_CLASS and R.OP_CLASS[op] in (R.READ, R.SYNC, R.SAFE, R.DESTRUCTIVE)
+        assert op in R.OP_CLASS and R.OP_CLASS[op] in (R.READ, R.SYNC, R.SAFE, R.DESTRUCTIVE, R.ADMIN)
 
 
 @pytest.mark.parametrize("step", [

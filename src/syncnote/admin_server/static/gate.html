@@ -1,0 +1,83 @@
+<!DOCTYPE html>
+<!-- 관리 서버 게이트(모양은 tokens.css·ui.css, 동작은 gate.js). 문구·계약을 바꾸면 server.py 와 함께. -->
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<meta name="color-scheme" content="dark">
+<title>sync-note 관리 서버</title>
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/ui.css">
+</head>
+<body>
+<main>
+  <noscript><p class="note" data-tone="bad"><span>이 화면은 JavaScript가 있어야 합니다. 브라우저 설정에서 켠 뒤 새로 고치세요.</span></p></noscript>
+  <header class="stack"><h1>sync-note 관리 서버</h1><p class="sub" id="server">접속을 확인하고 있습니다…</p></header>
+  <p class="note" id="expired" data-tone="warn" role="status" hidden><span>접속이 끝났습니다. 30분 동안 쓰지 않았거나, 다른 기기에서 끊었거나, 이 기기가 Tailscale에서 빠졌습니다. 다시 확인하세요.</span></p>
+
+  <section class="note" id="down" data-tone="bad" role="alert" hidden><span><b id="down-title"></b><br><span id="down-msg"></span></span><button class="btn" type="button" id="down-retry">다시 확인</button></section>
+
+  <ol class="steps" id="gates" aria-label="접속 확인 단계">
+    <li class="step" id="g-device" data-state="next">
+      <div class="step-head"><span class="badge" aria-hidden="true">1</span><h2><span class="step-name">이 기기</span></h2><span class="step-sum" role="status">확인 중…</span></div>
+      <div class="step-body" id="device-fail" role="alert" hidden><p id="device-msg"></p><button class="btn btn-block" type="button" id="retry">다시 확인</button></div>
+    </li>
+    <li class="step" id="g-student" data-state="todo">
+      <div class="step-head"><span class="badge" aria-hidden="true">2</span><h2><span class="step-name">학번</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-student" hidden novalidate>
+        <div class="field"><label for="sid">학번</label><input id="sid" name="student-id" inputmode="numeric" autocomplete="section-student username" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field"><label for="spw">비밀번호</label><div class="pw"><input id="spw" name="student-password" type="password" autocomplete="section-student current-password" required><button type="button" class="btn" data-pw aria-label="비밀번호 표시">표시</button></div></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">다음</button>
+      </form>
+    </li>
+    <li class="step" id="g-pc" data-state="todo">
+      <div class="step-head"><span class="badge" aria-hidden="true">3</span><h2><span class="step-name">PC 계정</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-pc" hidden novalidate>
+        <div class="field"><label for="pcu">Windows 사용자명</label><input id="pcu" name="pc-user" autocomplete="section-pc username" autocapitalize="none" spellcheck="false" required></div>
+        <div class="field"><label for="pcp">비밀번호</label><div class="pw"><input id="pcp" name="pc-password" type="password" autocomplete="section-pc current-password" aria-describedby="pc-hint"><button type="button" class="btn" data-pw aria-label="비밀번호 표시">표시</button></div>
+        <p class="sub" id="pc-hint">PIN이 아닌 계정 비밀번호입니다. 비밀번호가 없는 계정이면 비워 두세요.</p></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">접속</button>
+      </form>
+    </li>
+    <li class="step" id="g-totp" data-state="todo" hidden>
+      <div class="step-head"><span class="badge" aria-hidden="true">4</span><h2><span class="step-name">인증 앱</span></h2><span class="step-sum"></span></div>
+      <form class="step-body" id="f-totp" hidden novalidate>
+        <p class="sub" id="totp-why"></p>
+        <div class="field"><label for="tcode">인증 앱 6자리 코드</label><input class="key" id="tcode" name="totp" inputmode="numeric" autocomplete="one-time-code" maxlength="7" spellcheck="false" required></div>
+        <p class="err" role="alert" hidden></p>
+        <button class="btn btn-primary btn-block" type="submit">확인</button>
+      </form>
+      <div class="step-body" id="totp-none" hidden>
+        <p>비정상 접속이 의심되어 인증 앱 코드가 필요한데, 아직 등록되지 않았습니다. 서버 PC에서 <code>scripts\setup.bat</code> 또는 <code>scripts\doctor.bat</code>을 실행해 등록하세요.</p>
+        <button class="btn btn-block" type="button" id="totp-retry">다시 확인</button>
+      </div>
+    </li>
+  </ol>
+
+  <section class="stack" id="home" hidden>
+    <div class="note" id="alarm" data-tone="bad" role="alert" hidden><span id="alarm-text"></span><button type="button" class="btn" id="alarm-clear">경보 해제</button></div>
+    <div class="note" id="home-fail" data-tone="bad" role="alert" hidden><span></span><button type="button" class="btn">다시 읽기</button></div>
+    <nav class="stack" aria-label="관리 화면">
+      <a class="link-card" href="/alfred"><b>Alfred 관리</b><span class="sub">카메라 세션과 클라우드 녹화</span><span class="state" id="st-alfred">읽는 중…</span></a>
+      <a class="link-card" href="/timetable"><b>시간표 편집</b><span class="sub">녹화할 수업과 휴일</span><span class="state" id="st-timetable">읽는 중…</span></a>
+    </nav>
+    <p class="note" data-tone="warn" id="no-key" hidden><span>승인 코드를 보낼 저장소가 없어 로그인, 실제 업로드, 시간표 저장이 막혀 있습니다. 서버 PC의 config.toml에서 <code>[admin_server] repo</code>를 <code>"소유자/저장소"</code> 모양으로 적으세요.</span></p>
+    <div class="section-head"><h3>접속 중인 기기</h3><button type="button" class="btn btn-danger" id="revoke" hidden>다른 접속 끊기</button></div>
+    <ul class="list" id="sessions"></ul>
+    <div id="blocked-box" hidden><div class="section-head"><h3>차단한 기기</h3></div><ul class="list" id="blocked"></ul></div>
+    <div class="section-head"><h3>통제권</h3><button type="button" class="btn btn-danger" id="lock">긴급 잠금</button></div>
+    <p class="sub" id="totp-state"></p>
+    <div class="section-head"><h3>최근 활동</h3><button type="button" class="btn btn-quiet" id="more" aria-expanded="false" hidden></button></div>
+    <p class="sub" id="seal"></p>
+    <ul class="list" id="events"></ul>
+    <div class="section-head"><span class="sub" id="who"></span><button type="button" class="btn btn-quiet" id="logout">로그아웃</button></div>
+  </section>
+</main>
+<script src="/static/net.js" defer></script>
+<script src="/static/gate.js" defer></script>
+<script src="/static/home.js" defer></script>
+</body>
+</html>
