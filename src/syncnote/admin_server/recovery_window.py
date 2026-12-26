@@ -25,6 +25,7 @@ QLabel { background:transparent; }
 QLabel#title { font-size:22px; font-weight:bold; }
 QLabel[role="hint"] { color:#9fb0ca; font-size:13px; }
 QLabel[role="error"] { color:#fca5a5; font-size:13px; }
+QLabel[role="warn"] { color:#fcd34d; font-size:13px; }
 QFrame[role="card"] { background:#151e30; border:1px solid #26324a; border-radius:10px; }
 QFrame[role="card"][bad="true"] { border-color:#c2414b; }
 QLineEdit, QComboBox { background:#0a101d; border:1px solid #5a6c8e; border-radius:6px; padding:0 8px; min-height:34px; selection-background-color:#2563eb; }
@@ -238,7 +239,10 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             line.addWidget(self.mine, 1)
             line.addWidget(self.add_btn)
             outer.insertLayout(2, line)
-            outer.insertWidget(3, self.note)
+            self.warn = _role(QLabel(), "warn")
+            self.warn.setWordWrap(True)
+            outer.insertWidget(3, self.warn)
+            outer.insertWidget(4, self.note)
             self.more, no, self.ok = QPushButton("질문 하나 더"), QPushButton("그만두기"), QPushButton("저장")
             self.ok.setObjectName("save")
             for b in (self.more, no, self.ok):
@@ -255,6 +259,9 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             self.count()
             for _ in range(recovery.LEAST):                         # 처음부터 주제도 질문도 무작위로 뽑아 둠
                 self.add_row()
+            self.mine_theme.setCurrentText(next(t for t in THEMES if t not in self.themes()))
+            self.mine_theme.currentIndexChanged.connect(self.warn_used)
+            self.warn_used()
             self.resize(860, 780)
 
         def count(self) -> None:
@@ -276,6 +283,13 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             self.rows.append(r)
             self.box.insertWidget(self.box.count() - 1, r)
             self.renumber()
+
+        def warn_used(self, _index: int = 0) -> None:
+            """목록에 넣는 것은 고르는 것이 아니라 막지 않음. 다만 이미 쓰는 주제면 같이 쓸 수 없다고 알림."""
+            theme = self.mine_theme.currentText()
+            n = self.themes().index(theme) + 1 if theme in self.themes() else 0
+            self.warn.setText(f"⚠ '{theme}' 주제는 {n}번 칸에서 쓰고 있습니다. 추가는 되지만, 쓰려면 {n}번 칸의 질문을 바꿔야 합니다." if n else "")
+            self.warn.setVisible(bool(n))
 
         def themes(self) -> list[str]:
             return [r.theme.currentText() for r in self.rows]
@@ -303,6 +317,7 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
                     name = r.theme.itemText(i)
                     r.theme.model().item(i).setEnabled(name == r.theme.currentText() or name not in self.themes())
             self.more.setEnabled(len(self.rows) < recovery.MOST)
+            self.warn_used()
 
         def add_mine(self) -> None:
             theme = self.mine_theme.currentText()
@@ -314,7 +329,7 @@ def make_choose(book: Book, known: tuple[str, ...] = ()):
             for r in self.rows:
                 r.fill(book.all(r.theme.currentText()))
             self.count()
-            self.note.setText(f"추가했습니다. '{theme}' 주제를 고른 칸에서 고를 수 있습니다. {self.note.text()}")
+            self.note.setText(f"목록에 추가했습니다(아직 고른 것은 아님). '{theme}' 주제를 고른 칸에서 고를 수 있습니다. {self.note.text()}")
 
         def submit(self) -> None:
             pairs, first = [], None

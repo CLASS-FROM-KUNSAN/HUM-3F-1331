@@ -113,6 +113,22 @@ def test_a_theme_used_by_another_row_cannot_be_picked(win, tmp_path):
     assert old in on(b) and new not in on(b)                      # 놓은 주제는 다시 고를 수 있음
 
 
+def test_adding_to_a_theme_already_in_use_warns_but_is_allowed(win, tmp_path):
+    book = Q.Book(tmp_path)
+    d = win.make_choose(book)
+    assert d.mine_theme.currentText() not in d.themes() and d.warn.isHidden()
+    used = d.themes()[2]
+    d.mine_theme.setCurrentText(used)
+    assert not d.warn.isHidden() and used in d.warn.text() and "3번 칸" in d.warn.text()
+    d.mine.setText("이미 쓰는 주제에 넣는 질문은?")
+    d.add_btn.click()
+    assert book.theme_of("이미 쓰는 주제에 넣는 질문은?") == used and "아직 고른 것은 아님" in d.note.text()
+    d.rows[2].theme.setCurrentText(next(t for t in Q.THEMES if t not in d.themes()))
+    assert d.warn.isHidden()                                      # 그 칸이 주제를 놓으면 경고도 사라짐
+    d.rows[0].theme.setCurrentText(used)
+    assert "1번 칸" in d.warn.text() and not d.warn.isHidden()
+
+
 def test_adding_my_sentence_puts_it_in_its_theme_and_keeps_answers(win, tmp_path):
     book = Q.Book(tmp_path)
     d = win.make_choose(book)
