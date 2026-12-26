@@ -27,7 +27,7 @@ main.week{max-width:var(--w-week)}
 .section-head>:first-child{flex:1;min-width:0}
 
 /* 버튼: 기본 · primary(다음 할 일 하나) · warn(실제로 나감) · danger(멈춤·삭제) · quiet */
-.btn{display:inline-flex;align-items:center;justify-content:center;height:var(--tap);padding:0 var(--s4);border:1px solid var(--line-strong);border-radius:var(--r-m);background:none;color:var(--text);font:inherit;font-size:var(--fs-s);white-space:nowrap;cursor:pointer}
+.btn{text-decoration:none;display:inline-flex;align-items:center;justify-content:center;height:var(--tap);padding:0 var(--s4);border:1px solid var(--line-strong);border-radius:var(--r-m);background:none;color:var(--text);font:inherit;font-size:var(--fs-s);white-space:nowrap;cursor:pointer}
 .btn:hover{background:var(--raised)}
 .btn-primary,.btn-warn{color:var(--on-fill);font-weight:700}
 .btn-primary{background:var(--info-fill);border-color:var(--info-fill)}
@@ -139,7 +139,7 @@ dialog::backdrop{background:var(--bg);opacity:.8}
 dialog h2{font-size:var(--fs-l)}
 .dialog-body{display:grid;gap:var(--s4)}
 .dialog-acts{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:var(--s2)}
-.dialog-acts .btn-danger{margin-right:auto}
+.dialog-acts .btn-danger,.dialog-acts .btn-quiet{margin-right:auto}
 fieldset{display:grid;gap:var(--s1);min-width:0;margin:0;padding:0;border:0}
 .pick{display:grid;grid-template-columns:repeat(7,1fr);gap:var(--s1)}
 .swatches{display:grid;grid-template-columns:repeat(6,1fr);gap:var(--s2)}

@@ -21,7 +21,7 @@ MAX_FAILS = 5
 LOCK_SEC = 300
 LOCK_MAX_SEC = 3600
 ABSOLUTE_SEC = 8 * 3600
-APPROVE_SEC = 5 * 60          # 승인 키를 넣은 뒤 위험한 작업이 열려 있는 시간
+APPROVE_SEC = 5 * 60          # 승인 코드를 넣은 뒤 위험한 작업이 열려 있는 시간
 
 
 @dataclass
@@ -35,6 +35,7 @@ class Session:
     student: str = ""
     pc_user: str = ""
     approved_until: float = 0.0
+    wants: str = ""                 # 승인 때문에 막힌 마지막 작업(코드 요청에 적음)
 
     def public(self, *, server: str, device: dict) -> dict:
         """화면에 주는 상태(gate.js 계약). 비밀번호·쿠키 값은 넣지 않음."""

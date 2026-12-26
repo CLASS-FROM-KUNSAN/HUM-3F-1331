@@ -9,7 +9,7 @@ import threading
 
 import pytest
 
-from syncnote.admin_server import approval, apps, checks, gate, link
+from syncnote.admin_server import apps, checks, gate, link, report
 from syncnote.admin_server.audit import Audit
 from syncnote.admin_server.gate import Gatekeeper
 from syncnote.admin_server.server import make_server
@@ -318,9 +318,62 @@ def test_disabled_server_exits_quietly():
 
 
 # ---------------------------------------------------------------------------
-# 관리 화면 — 요청마다 재확인 · 승인 키 · 작업 · 시간표
+# 관리 화면 — 요청마다 재확인 · 승인 코드 · 작업 · 시간표
 # ---------------------------------------------------------------------------
-KEY = "ABCD-EFGH-JKMN-PQRS-TVWX"
+
+
+class FakeGitHub:
+    """보안 권고 API 흉내. admin=False 면 초안을 못 만들고 보고만 됨."""
+
+    def __init__(self, *, admin=True, enabled=False):
+        self.admin, self.enabled, self.items, self.calls, self.down = admin, enabled, [], [], False
+
+    def _log(self, *a):
+        if self.down:
+            raise RuntimeError("offline")
+        self.calls.append(a)
+
+    def get_json(self, path):
+        self._log("GET", path)
+        if path.endswith("private-vulnerability-reporting"):
+            return {"enabled": self.enabled}
+        if "?state=" in path:
+            state = path.split("?state=")[1].split("&")[0]
+            return [a for a in self.items if a["state"] == state]
+        return next((a for a in self.items if a["ghsa_id"] == path.rsplit("/", 1)[1]), None)
+
+    def put(self, path, payload):
+        self._log("PUT", path)
+        self.enabled = True
+
+    def post(self, path, payload):
+        self._log("POST", path)
+        if not path.endswith("/reports") and not self.admin:
+            raise RuntimeError("403")
+        n = len(self.items) + 1
+        a = {**payload, "ghsa_id": f"GHSA-{n}", "state": "triage" if path.endswith("/reports") else "draft",
+             "html_url": f"https://github.com/o/r/security/advisories/GHSA-{n}"}
+        self.items.append(a)
+        return dict(a)
+
+    def patch(self, path, payload):
+        self._log("PATCH", path)
+        a = next(a for a in self.items if a["ghsa_id"] == path.rsplit("/", 1)[1])
+        a.update(payload)
+        return dict(a)
+
+    @property
+    def code(self):
+        return self.items[-1]["description"].splitlines()[0].removeprefix("# ")
+
+
+def approve(c, web):
+    """승인이 필요한 작업에 막힌 뒤 코드를 받아 넣음."""
+    assert run(c, "login").status == 403
+    assert c.req("POST", "/api/approve/request", {}).status == 200
+    assert c.req("POST", "/api/approve", {"code": web.x["gh"].code}).status == 200
+
+
 TOML = """[general]
 machine_label = "keep-me"
 
@@ -352,14 +405,14 @@ def web(tmp_path):
         return subprocess.Popen([sys.executable, "-c", code], **kw)
 
     runner = apps.AlfredRunner(lambda: apps.AlfredContext(session, "o/r", True), popen=popen, audit=audit.add)
-    stored = {"h": approval.hash_key(KEY)}
+    gh = FakeGitHub()
     gk = Gatekeeper()
     s = make_server("127.0.0.1", 0, label="server-pc", gatekeeper=gk, device_check=lambda ip, fresh: device["r"],
                     student_check=lambda i, p: p == "pw", pc_check=lambda u, p: (p == "", u),
                     alfred=runner, timetable=apps.TimetableStore(lambda: cfg),
-                    approval=approval.ApprovalKey(lambda: stored["h"]), audit=audit)
+                    approval=report.ReportCode("o", "r", transport=lambda: gh), audit=audit)
     threading.Thread(target=s.serve_forever, daemon=True).start()
-    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "stored": stored, "gk": gk,
+    s.x = {"device": device, "cfg": cfg, "session": session, "calls": calls, "gh": gh, "gk": gk,
            "audit": audit, "runner": runner}
     yield s
     runner.stop()
@@ -410,26 +463,106 @@ def test_every_api_needs_the_gate_and_rechecks_device(web):
     assert c.req("GET", "/api/overview").status == 401            # 돌아와도 처음부터
 
 
-def test_risky_actions_need_approval_key(web):
-    c = enter(web)
+def test_risky_actions_need_a_code_from_the_private_report(web):
+    c, gh = enter(web), web.x["gh"]
+    assert c.req("POST", "/api/approve/request", {}).status == 409           # 막힌 작업이 없으면 보내지 않음
     for action, opts in (("login", {}), ("secret", {}), ("cloud", {"dry_run": False}), ("cloud", {}),
                          ("cloud", {"dry_run": "true"}), ("upload", {}), ("nope", {})):
         assert run(c, action, **opts).status == 403, action
-    assert web.x["calls"] == []
-    assert c.req("POST", "/api/approve", {"key": "wrong"}).json == {"left": gate.MAX_FAILS - 1}
-    assert c.req("POST", "/api/approve", {"key": KEY.lower()}).status == 200
+    assert web.x["calls"] == [] and gh.calls == []
+    run(c, "secret")
+    r = c.req("POST", "/api/approve/request", {"what": "가짜 설명"})
+    code = gh.code
+    assert r.status == 200 and r.json["url"].startswith("https://github.com/") and code not in json.dumps(r.json)
+    assert gh.enabled and len(gh.items) == 1 and gh.items[0]["state"] == "draft"
+    assert "시크릿 업로드" in gh.items[0]["description"] and "my-phone" in gh.items[0]["description"]
+    assert "가짜" not in gh.items[0]["description"]
+    wrong = f"{(int(code) + 1) % 10 ** 8:08d}"
+    for bad in (wrong, "", f"{code[:4]}-{code[4:]}", "１" * 8):               # 다듬지 않고 그대로 비교
+        if bad == wrong:
+            assert c.req("POST", "/api/approve", {"code": bad}).json == {"left": gate.MAX_FAILS - 1}
+        else:
+            assert c.req("POST", "/api/approve", {"code": bad}).status == 401
+    other = enter(web)
+    assert other.req("POST", "/api/approve", {"code": code}).status == 410    # 다른 세션 것으로는 안 됨
+    assert c.req("POST", "/api/approve", {"code": code}).status == 200
+    assert c.req("POST", "/api/approve", {"code": code}).status == 410        # 한 번뿐
     assert run(c, "nope").status == 404
     assert run(c, "cloud", dry_run=False, minutes=3).status == 202
     assert web.x["calls"][-1][-3:] == ["minutes=3", "-f", "dry_run=false"]
     settle(c)
-    assert KEY not in (web.x["audit"].path.read_text(encoding="utf-8"))
-    web.x["stored"]["h"] = ""                                     # 키가 없으면 닫힌 채 실패
-    c2 = enter(web)
-    assert c2.req("POST", "/api/approve", {"key": KEY}).status == 503
-    assert run(c2, "login").status == 403
+    assert code not in web.x["audit"].path.read_text(encoding="utf-8")
 
 
-def test_approval_expires_and_locks():
+def test_code_fails_closed_when_github_is_unreachable(web):
+    c = enter(web)
+    web.x["gh"].down = True
+    run(c, "login")
+    r = c.req("POST", "/api/approve/request", {})
+    assert r.status == 502 and "offline" not in r.json["message"]
+    assert c.req("POST", "/api/approve", {"code": "00000000"}).status == 410
+    assert run(c, "login").status == 403 and web.x["calls"] == []
+
+
+def _send(rc, key="s"):
+    return rc.send(key, what="시간표 저장", device="d", ip="1")
+
+
+def test_report_reuses_one_private_advisory_and_never_a_public_one():
+    clock, gh = Clock(), FakeGitHub(enabled=True)
+    rc = report.ReportCode("o", "r", transport=lambda: gh, now=clock)
+    _send(rc)
+    first = gh.code
+    _send(rc)
+    assert gh.code == first                                        # 30초 안에는 같은 코드
+    clock.t += report.RESEND_SEC
+    _send(rc)
+    assert gh.code != first and len(gh.items) == 1 and not any(c[0] == "PUT" for c in gh.calls)
+    assert not rc.check("s", first)
+    clock.t += report.TTL_SEC
+    assert not rc.waiting("s") and not rc.check("s", gh.code)           # 10분 지나면 끝
+    gh.items[0]["state"], before = "published", gh.items[0]["description"]
+    _send(report.ReportCode("o", "r", transport=lambda: gh, now=clock))
+    _send(rc)
+    assert gh.items[0]["description"] == before and gh.items[1]["state"] == "draft" and len(gh.items) == 2
+
+
+def test_report_drops_code_if_answer_is_not_private():
+    gh = FakeGitHub()
+    real = gh.post
+    gh.post = lambda p, b: {**real(p, b), "state": "published"}
+    rc = report.ReportCode("o", "r", transport=lambda: gh)
+    with pytest.raises(report.ReportError):
+        _send(rc)
+    assert not rc.waiting("s") and not rc.check("s", gh.code)
+
+
+def test_report_without_admin_uses_vulnerability_report_and_without_token_fails():
+    gh = FakeGitHub(admin=False)
+    _send(report.ReportCode("o", "r", transport=lambda: gh))
+    assert gh.items[0]["state"] == "triage" and gh.calls[-1][1].endswith("/security-advisories/reports")
+    for rc in (report.ReportCode("o", "r", transport=lambda: None), report.ReportCode("", "")):
+        with pytest.raises(report.ReportError):
+            _send(rc)
+
+
+def test_code_dies_after_five_wrong_tries_and_is_cleared_after_use():
+    import time
+    gh = FakeGitHub()
+    rc = report.ReportCode("o", "r", transport=lambda: gh)
+    _send(rc)
+    code = gh.code
+    for _ in range(report.MAX_TRIES):
+        assert not rc.check("s", "x")
+    assert not rc.check("s", code)
+    for _ in range(100):
+        if gh.items[0]["description"] == report.SPENT:
+            break
+        time.sleep(0.02)
+    assert gh.items[0]["description"] == report.SPENT
+
+
+def test_approval_expires():
     clock = Clock()
     g = Gatekeeper(now=clock)
     s = g.session(None, "ip")
@@ -437,8 +570,6 @@ def test_approval_expires_and_locks():
     assert g.approved(s) == gate.APPROVE_SEC
     clock.t += gate.APPROVE_SEC
     assert g.approved(s) == 0
-    assert not approval.matches("", approval.hash_key(KEY)) and not approval.matches(KEY, "")
-    assert approval.normalize(approval.new_key()) != approval.normalize(approval.new_key())
 
 
 def test_polling_does_not_keep_session_alive():
@@ -453,7 +584,7 @@ def test_polling_does_not_keep_session_alive():
 
 def test_secret_needs_verified_and_unchanged_session(web):
     c = enter(web)
-    c.req("POST", "/api/approve", {"key": KEY})
+    approve(c, web)
     assert run(c, "verify").json["error"] == "no_session"
     web.x["session"].write_text("{}", encoding="utf-8")
     assert run(c, "secret").json["error"] == "not_verified"
@@ -470,7 +601,7 @@ def test_secret_needs_verified_and_unchanged_session(web):
 
 def test_run_validates_one_at_a_time_and_stops(web):
     c = enter(web)
-    c.req("POST", "/api/approve", {"key": KEY})
+    approve(c, web)
     for bad in ("--state", "../../x", "a/b", "", 3, "x" * 60):
         assert run(c, "login", profile=bad).status == 400, bad
     for bad in (0, 9999, "45", True):
@@ -488,7 +619,7 @@ def test_timetable_save_conflict_and_validation(web):
     assert [x["name"] for x in d["courses"]] == ["수학"]
     body = {"courses": d["courses"], "holidays": [{"day": "2026-12-28", "name": "쉼"}], "base": d["base"]}
     assert c.req("POST", "/api/timetable", body).status == 403
-    c.req("POST", "/api/approve", {"key": KEY})
+    approve(c, web)
     evil = {**d["courses"][0], "name": 'x"\n[admin_server]\nenabled = false'}
     assert c.req("POST", "/api/timetable", {**body, "courses": [evil]}).status == 400
     for k, v in (("end", "08:00"), ("days", []), ("days", ["xyz"]), ("color", "red"), ("name", "")):

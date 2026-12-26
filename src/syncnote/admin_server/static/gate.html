@@ -46,7 +46,7 @@
       <a class="link-card" href="/alfred"><b>Alfred 관리</b><span class="sub">카메라 세션과 클라우드 녹화</span><span class="state" id="st-alfred">읽는 중…</span></a>
       <a class="link-card" href="/timetable"><b>시간표 편집</b><span class="sub">녹화할 수업과 휴일</span><span class="state" id="st-timetable">읽는 중…</span></a>
     </nav>
-    <p class="note" data-tone="warn" id="no-key" hidden><span>승인 키가 없어 로그인, 실제 업로드, 시간표 저장이 막혀 있습니다. 서버 PC에서 <code>python -m syncnote admin-server --new-key</code>를 실행하세요.</span></p>
+    <p class="note" data-tone="warn" id="no-key" hidden><span>승인 코드를 보낼 저장소가 없어 로그인, 실제 업로드, 시간표 저장이 막혀 있습니다. 서버 PC의 config.toml에서 <code>[github] owner</code>와 <code>repo</code>를 채우세요.</span></p>
     <div class="section-head"><h3>접속 중인 기기</h3><button type="button" class="btn btn-danger" id="revoke" hidden>다른 접속 끊기</button></div>
     <ul class="list" id="sessions"></ul>
     <div class="section-head"><h3>최근 활동</h3><button type="button" class="btn btn-quiet" id="more" aria-expanded="false" hidden></button></div>

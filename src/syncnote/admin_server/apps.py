@@ -39,7 +39,7 @@ class AppError(Exception):
 
 
 def needs_approval(action: str, opts: dict) -> bool:
-    """승인 키가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
+    """승인 코드가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
     if action in ("cloud", "upload"):
         return opts.get("dry_run") is not True
     return action not in ("verify", "doctor")
