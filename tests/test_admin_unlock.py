@@ -57,7 +57,7 @@ class PC:
             return totp.code_at(key, int(self.t // totp.STEP))
         if "위의 번호나" in q:
             return q.split("질문 ")[1].split(" ")[0]
-        if "하나 더 정할까요" in q:
+        if "하나 더 정할까요" in q or "먼저 볼까요" in q:
             return "n"
         assert "인증 앱" in q
         return self.a["code"] if self.a["code"] is not None else self.code()
@@ -181,7 +181,7 @@ def test_a_new_app_can_be_registered_only_after_the_other_three(tmp_path, have, 
 def test_split_mode_checks_the_web_half_before_asking_for_secrets(tmp_path):
     pc = PC(tmp_path, split=True).lock()
     pc.guard_rc = {"-Check": 1}
-    pc.u.ask = pc.u.hidden = lambda q: pytest.fail("비밀을 묻기 전에 멈춰야 함")
+    pc.u.ask = pc.u.hidden = lambda q: "n" if "먼저 볼까요" in q else pytest.fail("비밀을 묻기 전에 멈춰야 함")
     assert pc.u.run() == 1 and "-Reinstall" in pc.text
     pc = PC(tmp_path, split=True)
     pc.guard_rc = {"-Unlock": 1}
@@ -205,9 +205,9 @@ def test_when_the_server_is_off_it_opens_on_the_next_start(tmp_path):
 
 
 def test_new_app_also_needs_the_security_questions_once_they_exist(tmp_path):
-    from syncnote.admin_server.questions import EXAMPLES
+    from syncnote.admin_server.questions import THEMES
     pc = PC(tmp_path).lock()
-    pc.u.rec.save([(q, f"답변 {q.rstrip('?')}") for q in EXAMPLES[:5]])
+    pc.u.rec.save([(qs[0], f"답변 {qs[0].rstrip('?')}", t) for t, qs in list(THEMES.items())[:5]])
     pc.wrong_answers = True
     assert pc.u.run(new_app=True) == 1 and pc.key == KEY and pc.c.active() and pc.revoked == [TOKEN]
     pc.wrong_answers = False
@@ -215,9 +215,10 @@ def test_new_app_also_needs_the_security_questions_once_they_exist(tmp_path):
     assert pc.key not in ("", KEY) and pc.c.active() is None and len(pc.u.rec.questions()) == 5
 
 
-def test_unlocked_server_asks_nothing(tmp_path):
+def test_unlocked_server_asks_for_no_secret(tmp_path):
     pc = PC(tmp_path)
-    pc.u.ask = lambda q: pytest.fail(q)
+    pc.u.ask = lambda q: "" if "볼 항목" in q else pytest.fail(q)
+    pc.u.hidden = lambda q: pytest.fail(q)
     assert pc.u.run() == 0
 
 

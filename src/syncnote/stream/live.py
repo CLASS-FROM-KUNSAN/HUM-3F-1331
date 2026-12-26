@@ -21,16 +21,20 @@ from __future__ import annotations
 import secrets as pysecrets
 import threading
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
+from ..admin_server import checks, console
 from ..logging_setup import get as get_logger
 from ..recorder import schedule as sched
-from . import capture, hub, notify, tailnet
+from . import capture, gate, hub, notify, screen, tailnet
 
 log = get_logger("stream.live")
 
 ON_MAX_DURATION = ("rollback", "stop")
+AUTH = ("login", "token")
 
 
 @dataclass
@@ -57,6 +61,9 @@ class StreamSettings:
     title: str = "실시간 송출"
     max_listeners: int = 0
     client_buffer_kb: int = 2048
+    # "login": 기기 → 학번 → Windows 계정 게이트(gate.py). "token": 링크의 토큰.
+    auth: str = "login"
+    allowed_devices: list[str] = field(default_factory=list)
     require_token: bool = True
     token: str = ""
     token_bytes: int = 16
@@ -80,7 +87,7 @@ class StreamSettings:
     post_roll_minutes: float = 0
     # tailscale
     ts_enabled: bool = True
-    ts_mode: str = "funnel"
+    ts_mode: str = "serve"
     ts_https_port: int = 443
     ts_use_magicdns: bool = True
     ts_exe: str = ""
@@ -94,6 +101,13 @@ class StreamSettings:
     ic_mount: str = "/live"
     ic_user: str = "source"
     issue: notify.IssueSettings = field(default_factory=notify.IssueSettings)
+    # 화면 중계(screen.py)
+    screen: screen.ScreenSettings = field(default_factory=screen.ScreenSettings)
+
+    @property
+    def login(self) -> bool:
+        """로그인 방식인지. Icecast 는 자기 인증을 써서 해당하지 않습니다."""
+        return self.auth == "login" and self.server == "builtin"
 
 
 class StreamError(Exception):
@@ -101,7 +115,7 @@ class StreamError(Exception):
 
 
 _STR = ("server", "source", "capture", "device", "codec", "bind", "path", "title", "token",
-        "on_max_duration")
+        "on_max_duration", "auth")
 _INT = ("bitrate_kbps", "samplerate", "channels", "port", "max_listeners", "client_buffer_kb",
         "token_bytes", "restart_on_failure")
 _FLOAT = ("max_duration_minutes", "idle_stop_minutes", "min_uptime_sec", "restart_backoff_sec",
@@ -123,6 +137,8 @@ def settings_from(cfg) -> StreamSettings:
                 setattr(out, key, kind(s[key]))
     if "timetable_slots" in s:
         out.timetable_slots = [str(x) for x in s["timetable_slots"] or []]
+    if "allowed_devices" in s:
+        out.allowed_devices = [str(x) for x in s["allowed_devices"] or []]
     mapping = {"enabled": "ts_enabled", "mode": "ts_mode", "https_port": "ts_https_port",
                "use_magicdns": "ts_use_magicdns", "exe": "ts_exe",
                "link_check_sec": "ts_link_check_sec", "require_online": "ts_require_online",
@@ -141,21 +157,39 @@ def settings_from(cfg) -> StreamSettings:
     issue.owner = str(issue.owner or cfg.get("github.owner", ""))
     issue.repo = str(issue.repo or cfg.get("github.repo", ""))
     out.issue = issue
+    sc = cfg.section("stream.screen")
+    for key, now in vars(out.screen).items():
+        if key in sc:
+            setattr(out.screen, key, type(now)(sc[key]))
     return out
+
+
+def narrow(s: StreamSettings) -> None:
+    """게이트 방식이면 funnel 을 serve 로. 기기 확인은 Tailscale 안에서만 되므로, 인터넷에 열어도 아무도 못 들어오고
+    화면만 드러납니다. 예전 설정 파일에 적힌 funnel 때문에 수업이 비지 않게, 거절하지 않고 좁힙니다."""
+    if s.login and s.ts_enabled and s.ts_mode == "funnel":
+        log.warning('기기까지 확인하려면 Tailscale 안에서만 열어야 합니다. funnel 대신 serve 로 엽니다 '
+                    '([stream.tailscale] mode = "serve" 로 바꾸면 이 안내가 사라집니다).')
+        s.ts_mode = "serve"
 
 
 def check(s: StreamSettings) -> None:
     """설정만으로 알 수 있는 거부 사유. 아무것도 띄우기 전에 봅니다."""
+    if s.auth not in AUTH:
+        raise StreamError(f"auth 는 {AUTH} 중 하나여야 합니다.")
+    if s.screen.enabled and not s.login:
+        # 화면에는 메일·이름·비밀번호가 뜰 수 있어, 링크만으로 보게 두지 않습니다.
+        raise StreamError('화면 중계는 로그인해야만 볼 수 있습니다. auth = "login", server = "builtin" 으로 두세요.')
     if s.ts_enabled and s.ts_mode == "funnel":
-        # funnel 은 Tailscale 이 없는 사람도 닿는 주소라, 링크의 토큰이 유일한 열쇠입니다.
+        # funnel 은 Tailscale 이 없는 사람도 닿는 주소라, 로그인이나 링크의 토큰이 꼭 있어야 합니다.
         if s.server == "icecast":
             raise StreamError(
-                "funnel 은 링크의 접속 토큰으로만 막습니다. Icecast 는 그 토큰을 지원하지 않아\n"
+                "funnel 은 로그인이나 접속 토큰으로 막아야 합니다. Icecast 는 둘 다 지원하지 않아\n"
                 "  함께 쓸 수 없습니다. server = \"builtin\" 으로 쓰거나 mode = \"serve\" 로 바꾸세요."
             )
-        if not s.require_token:
+        if not s.login and not s.require_token:
             raise StreamError(
-                "funnel 은 링크의 접속 토큰으로만 막습니다. require_token = true 로 두세요."
+                "funnel 은 막는 것이 있어야 합니다. auth = \"login\" 이나 require_token = true 로 두세요."
             )
     if s.on_max_duration not in ON_MAX_DURATION:
         raise StreamError(f"on_max_duration 은 {ON_MAX_DURATION} 중 하나여야 합니다.")
@@ -202,6 +236,8 @@ class Session:
     until: datetime | None = None
     slots: list[sched.Slot] = field(default_factory=list)
     stop_event: threading.Event = field(default_factory=threading.Event)
+    state: Path | None = None            # 게이트의 경보·기록을 둘 곳. 없으면 메모리에만
+    on_alarm: Callable[[str], None] | None = None
     tick: float = 1.0                    # 감시 주기(초). 테스트에서 줄입니다.
 
     # 실행 중 상태
@@ -219,13 +255,30 @@ class Session:
     _good_device: str | None = None     # 마지막으로 소리가 실제로 나온 장치
     _segment_started: float = 0.0
     _notifier: notify.IssueNotifier | None = None
+    _gate: gate.Gate | None = None
+    _console: console.Console | None = None
+    _screen: screen.Screen | None = None
 
     # -- 부품 ---------------------------------------------------------
     def _make_token(self) -> str:
         s = self.settings
-        if not s.require_token or s.server == "icecast":
+        if s.login or not s.require_token or s.server == "icecast":
             return ""
         return s.token or pysecrets.token_urlsafe(max(8, s.token_bytes))
+
+    def _make_gate(self) -> gate.Gate:
+        s = self.settings
+        # Tailscale 없이 이 PC 에서만 열었을 때(--no-tailscale)는 이 PC 자신만 기기로 인정
+        here = None if s.ts_enabled else (
+            lambda ip: checks.DeviceResult(ip in ("127.0.0.1", "::1"), ip, "이 PC", "not_tailnet"))
+        g = gate.Gate(state=self.state, allowed=s.allowed_devices, device_check=here, on_alarm=self.on_alarm)
+        if self.state is not None:
+            try:                                 # admin_unlock.bat 이 접속·경보·허용 기기 등을 관리하는 길. 못 열어도 송출은 계속
+                self._console = console.Console(g.console, self.state, "stream")
+                self._console.start()
+            except OSError as exc:
+                log.warning("서버 PC 콘솔 통로를 열지 못했습니다(admin_unlock.bat 으로 이 송출을 관리할 수 없음): %s", exc)
+        return g
 
     def _local_port(self) -> int:
         return self.settings.ic_port if self.settings.server == "icecast" else self.settings.port
@@ -316,7 +369,10 @@ class Session:
                 pass
         self._server = hub.make_server(self._hub, host=host, port=s.port, path=s.path,
                                        codec=s.codec, token=self.token,
-                                       player_page=s.player_page, title=s.title)
+                                       player_page=s.player_page, title=s.title,
+                                       gate=self._gate, screen=self._screen,
+                                       https=s.ts_enabled and s.ts_mode != "direct",
+                                       proxied=s.ts_enabled and s.ts_mode != "direct")
         self._bound = host
         self._server_thread = threading.Thread(target=self._server.serve_forever,
                                                name="stream-http", daemon=True)
@@ -330,7 +386,7 @@ class Session:
 
     def _link_for(self, node: tailnet.Node | None) -> str:
         s = self.settings
-        path = s.ic_mount if s.server == "icecast" else s.path
+        path = s.ic_mount if s.server == "icecast" else "/" if s.login else s.path
         if node is None:
             return f"http://127.0.0.1:{self._local_port()}{'/' + path.lstrip('/')}" + (
                 f"?t={self.token}" if self.token else "")
@@ -341,14 +397,15 @@ class Session:
     def _info(self, node: tailnet.Node | None, link: str) -> notify.LinkInfo:
         s = self.settings
         player = ""
-        if s.server == "builtin" and s.player_page:
+        if s.server == "builtin" and s.player_page and not s.login:
             base = link.split("?", 1)[0]
             root = base[: base.rfind("/")] + "/"
             player = root + (f"?t={self.token}" if self.token else "")
         return notify.LinkInfo(
             link=link, player=player, host=node.dns_name if node else "127.0.0.1",
             tailnet=node.tailnet if node else "", mode=s.ts_mode if node else "local",
-            label=self.label, machine=self.machine, source=s.source, codec=s.codec,
+            label=self.label, machine=self.machine, login=s.login,
+            source=s.source + (" + 화면" if s.screen.enabled else ""), codec=s.codec,
             bitrate=s.bitrate_kbps, started=datetime.fromtimestamp(self.started).strftime("%Y-%m-%d %H:%M"),
             token=self.token, until=self.until.strftime("%H:%M") if self.until else "",
         )
@@ -568,6 +625,7 @@ class Session:
     # -- 실행 ---------------------------------------------------------
     def run(self, notifier: notify.IssueNotifier | None = None) -> int:
         s = self.settings
+        narrow(s)
         check(s)
         self._notifier = notifier
         if s.ts_enabled:
@@ -590,6 +648,12 @@ class Session:
                 node = self._node()
             if s.server == "builtin":
                 self._hub = hub.Hub(max_listeners=s.max_listeners, client_buffer_kb=s.client_buffer_kb)
+                if s.login:
+                    self._gate = self._make_gate()       # 서버를 다시 열어도 로그인은 그대로
+                    if not gate.ready():                 # 수업을 비우지 않게 송출은 시작함. 저장하면 바로 들어갈 수 있음
+                        log.error("%s", gate.NOT_READY)
+                if s.screen.enabled:
+                    self._screen = screen.Screen(s.screen)
                 try:
                     host = self._bind_host(node)
                 except StreamError:
@@ -597,7 +661,9 @@ class Session:
                     host = "127.0.0.1"
                 self._open_server(host)
 
-            if not self._try_start() and not self._recover("시작 직후 소리가 나오지 않음"):
+            # 화면도 중계하면 소리가 안 나와도 주소부터 엽니다. 소리는 _loop 가 계속 되살립니다.
+            if (not self._try_start() and self._screen is None
+                    and not self._recover("시작 직후 소리가 나오지 않음")):
                 reason = "시작하지 못함"
                 log.error("송출을 시작하지 못했습니다. 장치 설정을 확인하세요 (python -m syncnote devices).")
                 return 1
@@ -660,15 +726,15 @@ class Session:
 
             # 3) 청취자 없음: 시간표 밖에서만, 설정했을 때만
             if self._hub is not None:
-                if self._hub.count > 0:
+                if self._hub.count > 0 or (self._screen is not None and self._screen.viewers > 0):
                     idle_since = now
                 elif (self.until is None and s.idle_stop_minutes > 0
                       and now - idle_since >= s.idle_stop_minutes * 60):
                     return f"청취자 없이 {s.idle_stop_minutes:g}분 지남"
 
             # 4) 인코더·서버 상태
-            if (not self._encoder.alive
-                    and not self._recover(f"인코더가 멈춤 ({self._encoder.error or 'ffmpeg 종료'})")):
+            if ((self._encoder is None or not self._encoder.alive)
+                    and not self._recover(f"인코더가 멈춤 ({getattr(self._encoder, 'error', '') or 'ffmpeg 종료'})")):
                 return "롤백 실패" if not self._past_until() else f"시간표 종료 ({self.until:%H:%M})"
             if self._server_thread is not None and not self._server_thread.is_alive():
                 log.warning("오디오 서버가 멈췄습니다. 다시 엽니다.")
@@ -720,6 +786,10 @@ class Session:
             self._encoder.stop()
         if self._hub is not None:
             self._hub.close()
+        if self._screen is not None:
+            self._screen.close()
+        if self._console is not None:
+            self._console.close()
         if self._server is not None:
             try:
                 self._server.shutdown()

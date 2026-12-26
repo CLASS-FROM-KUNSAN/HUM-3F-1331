@@ -234,6 +234,10 @@ def test_a_damaged_or_missing_alarm_file_does_not_turn_it_off(tmp_path):
 class Kept:
     """이미 보안 질문을 정해 둔 PC."""
 
+    @staticmethod
+    def apart():
+        return True
+
     def state(self):
         return "ok"
 

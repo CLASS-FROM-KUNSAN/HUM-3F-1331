@@ -31,7 +31,7 @@ from syncnote.admin_server.gate import MAX_FAILS, Gatekeeper
 ROOT = Path(__file__).resolve().parents[1]
 KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 SID, PW = "20231234", "school pw"
-PAIRS = [(q, f"나만아는답{n}") for n, q in enumerate(questions.EXAMPLES[:5])]
+PAIRS = [(qs[0], f"나만아는답{n}", t) for n, (t, qs) in enumerate(list(questions.THEMES.items())[:5])]
 
 
 class PC:
@@ -48,7 +48,7 @@ class PC:
         self.tries = local.Tries(tmp_path / "admin_server" / "unlock_tries.json", now)
         if questions:
             self.rec.save(PAIRS)
-        self.answers = dict(PAIRS)
+        self.answers = {q: a for q, a, _ in PAIRS}
         self.yes = {"계속할까요": "y", "지금 등록할까요": "n"}
 
     def ask(self, q):
@@ -105,8 +105,8 @@ def test_weak_answers_are_refused(q, a, ok):
 def test_answers_are_never_stored_and_all_must_match(tmp_path):
     pc = PC(tmp_path)
     blob = pc.rec.path.read_text(encoding="utf-8") + pc.pepper
-    assert not any(a in blob or recovery.norm_answer(a) in blob for _, a in PAIRS)
-    good = [a for _, a in PAIRS]
+    assert not any(a in blob or recovery.norm_answer(a) in blob for _, a, _ in PAIRS)
+    good = [a for _, a, _ in PAIRS]
     assert pc.rec.check(good) and pc.rec.check([f" {a[:3]} {a[3:]}." for a in good])
     for k in range(5):
         assert not pc.rec.check([*good[:k], "아님", *good[k + 1:]])
@@ -118,7 +118,7 @@ def test_answers_are_never_stored_and_all_must_match(tmp_path):
 def test_swapping_the_question_file_or_the_key_is_noticed(tmp_path):
     pc, other = PC(tmp_path / "a"), PC(tmp_path / "b")
     pc.rec.path.write_bytes(other.rec.path.read_bytes())               # 자기 질문으로 바꿔치기
-    assert pc.rec.state() == "broken" and not pc.rec.check([a for _, a in PAIRS])
+    assert pc.rec.state() == "broken" and not pc.rec.check([a for _, a, _ in PAIRS])
     pc.rec.path.unlink()
     assert pc.rec.state() == "broken"                                  # 없앤 것도 '정한 적 없음' 이 아님
     other.pepper = ""
@@ -127,7 +127,7 @@ def test_swapping_the_question_file_or_the_key_is_noticed(tmp_path):
 
 
 def test_choosing_needs_five_different_questions_and_a_repeat(tmp_path):
-    replies = iter(["1", "1", "아", "2", "3", "0", "내가 직접 쓴 질문은 무엇일까?", "4"])
+    replies = iter(["1", "1", "아", "2", "3", "0", "내가 직접 쓴 질문은 무엇일까?", "99", "내가 직접 쓴 질문은 무엇일까?", "1"])
     hid = iter(["첫번째 답", "첫번째답",                      # 1
                 "둘째 답", "둘째 답이 다름",                  # 2: 다시 넣은 것이 다름 → 버림
                 "첫번째 답",                                 # 3: 겹치는 답 → 버림
@@ -136,10 +136,57 @@ def test_choosing_needs_five_different_questions_and_a_repeat(tmp_path):
     with pytest.raises(StopIteration):                       # 아직 세 개뿐이라 끝나지 않고 계속 물음
         recovery.choose(ask=lambda q: next(replies), hidden=lambda q: next(hid), say=says.append, book=book)
     out = "\n".join(says)
-    assert all(w in out for w in ("이미 고른 질문", "문장으로", "두 답이 다릅니다", "답이 같습니다")) and "더 정할까요" not in out
-    lists = [x for x in says if x.startswith("\n  1. ")]
+    assert all(w in out for w in ("이미 고른 질문", "문장으로", "두 답이 다릅니다", "답이 같습니다", "주제를 고르세요")) and "더 정할까요" not in out
+    lists = [x for x in says if x.startswith("\n  1. [")]
     assert len(lists) == 2 and lists[0] != lists[1]          # 0 을 넣으면 다시 뽑음
     assert book.own() == ["내가 직접 쓴 질문은 무엇일까?"]
+
+
+def test_console_lists_one_question_per_theme_and_refuses_a_used_theme(tmp_path):
+    name = "음식"
+    replies = iter([questions.THEMES[name][0], questions.THEMES[name][1], "0"])
+    says = []
+    with pytest.raises(StopIteration):
+        recovery.choose(ask=lambda q: next(replies), hidden=lambda q: "나만 아는 답", say=says.append, book=questions.Book(tmp_path))
+    assert any("'음식' 주제는 이미 골랐습니다" in s for s in says)
+    first, second = ([x.split("[")[1].split("]")[0] for x in s.splitlines() if "[" in x] for s in says if s.startswith("\n  1. ["))
+    assert len(first) == len(set(first)) == recovery.SHOW and name not in second
+
+
+def test_saving_refuses_two_questions_from_one_theme_or_a_wrong_theme(tmp_path):
+    pc = PC(tmp_path, questions=False)
+    (t, qs), other = next(iter(questions.THEMES.items())), PAIRS[1][2]
+    for bad in ((qs[1], "다른답", t), (qs[1], "다른답", other), ("처음 보는 질문은?", "다른답", ""), ("처음 보는 질문은?", "다른답", "없는 주제")):
+        with pytest.raises(ValueError, match="주제"):
+            pc.rec.save([PAIRS[0], bad, *PAIRS[2:]])
+        assert pc.rec.state() == "none" and not pc.pepper
+    pc.rec.save([("처음 보는 질문은?", "다른답", t), *PAIRS[1:]])
+    assert pc.rec.apart()
+
+
+def _as_old(pc, qs):
+    """주제 규칙이 생기기 전의 파일: theme 이 없고 한 주제에서 여럿."""
+    import json
+    pc.rec.save(PAIRS)
+    d = json.loads(pc.rec.path.read_text(encoding="utf-8"))
+    for i, q in zip(d["items"], qs, strict=True):
+        i.pop("theme")
+        i["q"] = q
+    d["mac"] = pc.rec._mac(pc.pepper, d["items"])
+    pc.rec.path.write_text(json.dumps(d, ensure_ascii=False), encoding="utf-8")
+
+
+def test_questions_chosen_before_the_rule_still_work_and_can_be_redone(tmp_path):
+    pc = PC(tmp_path, questions=False)
+    _as_old(pc, [p[0] for p in PAIRS])
+    assert pc.rec.state() == "ok" and pc.rec.apart()         # 주제가 다르면 그대로
+    _as_old(pc, questions.THEMES[PAIRS[0][2]][:5])
+    assert pc.rec.state() == "ok" and not pc.rec.apart() and pc.rec.check([p[1] for p in PAIRS])
+    kw = {"offer": True, "ask": pc.ask, "hidden": pc.hidden, "say": pc.says.append, "interactive": True}
+    pc.yes["다시 정하려면"] = ""
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **kw) == 0 and not pc.rec.apart() and "그대로 씁니다" in pc.text
+    pc.yes["다시 정하려면"] = pc.code()
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **kw) == 0 and pc.rec.apart() and pc.key == KEY
 
 
 # -- 등록할 때 강제 ----------------------------------------------------------------
@@ -196,7 +243,7 @@ def test_reset_erases_the_app_and_the_questions_after_all_answers(tmp_path):
     log = pc.audit.path.read_text(encoding="utf-8")
     assert r.ok and not r.open and "시도 · 보안 질문" in log
     everything = log + pc.text + "".join(pc.alerts)
-    assert not any(a in everything for _, a in PAIRS)
+    assert not any(a in everything for _, a, _ in PAIRS)
 
 
 def test_reset_can_register_the_new_phone_right_away(tmp_path):
@@ -267,7 +314,7 @@ class Server(PC):
             return pick if "번호(" in q else SID if "학번" in q else self.code() if code is None else code
         return unlock.Unlocker(self.dir, "o", "r", self.dir, ask=ask, hidden=lambda q: pw, say=self.says.append,
                                secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t,
-                               notify=lambda k, t: self.alerts.append(k)).run()
+                               notify=lambda k, t: self.alerts.append(k)).maintain()
 
 
 @pytest.fixture
@@ -295,7 +342,7 @@ def test_counters_and_waits_are_cleared_with_one_app_code(srv):
     assert "Windows 가 계정을" in s.text
     assert s.audit.recent(1)[0]["event"] == "제한 초기화"
     s.says.clear()
-    assert s.run() == 0 and "되돌릴 것도 없습니다" in s.text
+    assert s.run() == 0 and "되돌릴 것이 없습니다" in s.text
 
 
 def test_without_an_app_counters_take_the_student_password_but_an_alarm_does_not(srv):
@@ -348,7 +395,7 @@ def test_with_the_server_off_only_the_alarm_and_blocks_remain(tmp_path):
 
     def run(code):
         return unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda q: "1" if "번호(" in q else code,
-                               say=pc.says.append, secret=lambda: KEY, pepper=lambda: "", now=lambda: pc.t).run()
+                               say=pc.says.append, secret=lambda: KEY, pepper=lambda: "", now=lambda: pc.t).maintain()
     assert run("000000") == 1 and pc.alarm.on
     assert run(pc.code()) == 0 and not pc.alarm.on and "꺼져 있습니다" in pc.text
 

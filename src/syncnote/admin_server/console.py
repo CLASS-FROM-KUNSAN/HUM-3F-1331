@@ -21,19 +21,21 @@ from ..logging_setup import get as get_logger
 
 log = get_logger("admin_server.console")
 MAX_REQ = 16 * 1024
+MAX_RES = 512 * 1024          # 접속·기기 목록이 길 수 있음
 
 
-def path_of(state_dir: Path) -> Path:
-    return Path(state_dir) / "admin_server" / "console.json"
+def path_of(state_dir: Path, server: str = "admin_server") -> Path:
+    """server: admin_server(관리 서버) · stream(중계). 통로와 열쇠가 서버마다 따로."""
+    return Path(state_dir) / server / "console.json"
 
 
 class Console:
-    def __init__(self, handle: Callable[[dict], dict], state_dir: Path) -> None:
+    def __init__(self, handle: Callable[[dict], dict], state_dir: Path, server: str = "admin_server") -> None:
         self._handle = handle
         self.key = secrets.token_bytes(32)
         self._listener = Listener(("127.0.0.1", 0), backlog=4)
         self.port: int = self._listener.address[1]
-        self._file = path_of(state_dir)
+        self._file = path_of(state_dir, server)
 
     def start(self) -> None:
         self._file.parent.mkdir(parents=True, exist_ok=True)
@@ -70,17 +72,17 @@ class Console:
             log.error("관리 서버 콘솔 요청 처리 실패")
 
 
-def ask(state_dir: Path, req: dict, *, timeout: float = 120) -> dict:
+def ask(state_dir: Path, req: dict, *, timeout: float = 120, server: str = "admin_server") -> dict:
     """콘솔 통로로 명령 하나. 본체가 없으면 ConnectionError."""
     try:
-        c = json.loads(path_of(state_dir).read_text(encoding="utf-8"))
+        c = json.loads(path_of(state_dir, server).read_text(encoding="utf-8"))
         with Client(("127.0.0.1", int(c["port"])), authkey=bytes.fromhex(c["key"])) as conn:
             conn.send_bytes(json.dumps(req).encode("utf-8"))
             if not conn.poll(timeout):
                 raise ConnectionError("본체가 답하지 않습니다")
-            return json.loads(conn.recv_bytes(MAX_REQ))
+            return json.loads(conn.recv_bytes(MAX_RES))
     except (OSError, ValueError, KeyError, EOFError, AuthenticationError) as exc:
-        raise ConnectionError("관리 서버 본체에 닿지 않습니다(실행 중인지 확인)") from exc
+        raise ConnectionError(("중계 송출" if server == "stream" else "관리 서버 본체") + "에 닿지 않습니다(실행 중인지 확인)") from exc
 
 
 def owner_token_cli(state_dir: Path, *, read=input, secret=None, out=print) -> int:

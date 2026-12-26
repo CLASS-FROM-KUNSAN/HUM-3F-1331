@@ -153,7 +153,7 @@ def run(cfg, *, publish_only: bool = False, dry_run: bool = False) -> int:
     core_args = {
         "label": label, "audit": audit, "approval": approval, "gatekeeper": gk, "control": control,
         "alarm": Alarm(alarm_path(state)),
-        "split": split, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
+        "split": split, "allowed": allowed, "on_lockdown": lambda r, d: holder["watcher"].on_lockdown(r, d),
         "on_alarm": lambda why: notifier("alarm", f"관리 서버 경보가 울렸습니다.\n\n- 사유: {why}\n- 이제 들어오기·승인은 "
                                                   "인증 앱 코드로만 됩니다. 확인한 뒤 관리 화면이나 서버 PC 의 doctor.bat 에서 해제하세요."),
         "device_check": lambda ip, fresh: checks.check_device(ip, devices, allowed=allowed, fresh=fresh)}

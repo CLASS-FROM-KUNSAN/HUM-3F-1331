@@ -110,7 +110,7 @@ class Core:
                  audit: Audit | None = None, control: Control | None = None, split: bool = False,
                  conn_check: ConnCheck | None = None, alarm: AL.Alarm | None = None,
                  on_lockdown: Callable[[str, str], None] | None = None,
-                 on_alarm: Callable[[str], None] | None = None) -> None:
+                 on_alarm: Callable[[str], None] | None = None, allowed: list[str] | None = None) -> None:
         self.label, self.gatekeeper, self.device_check = label, gatekeeper, device_check
         self.student_check, self.pc_check = student_check, pc_check
         self.token_check, self.token_revoke = token_check, token_revoke
@@ -122,6 +122,7 @@ class Core:
         self.alarm = alarm or AL.Alarm()
         self.split, self.conn_check, self.on_lockdown = split, conn_check, on_lockdown
         self.on_alarm = on_alarm
+        self.allowed = allowed if allowed is not None else []      # device_check 와 같은 목록 객체(고치면 바로 적용)
 
     # -- 경보 ---------------------------------------------------------------
     def ring(self, why: str) -> None:
@@ -204,10 +205,10 @@ class Core:
         if op == "pending":
             return {"ok": True, "pending": [{"id": s.sid[:8], "device": s.device_name, "ip": s.ip,
                                             "wants": s.wants, "check": s.wants_digest[:8]} for s in gk.pending()]}
-        if op == "limits":
-            return {"ok": True, **limits.view(self.alarm, gk)}
-        if op == "maintain":
-            return self._maintain(req)
+        if op in limits.OPS:
+            if op != "limits" and self.control.active() is not None:
+                return {"ok": False, "message": "그사이 관리 서버가 잠겼습니다. 다시 실행해 잠금부터 푸세요."}
+            return limits.console(req, alarm=self.alarm, gk=gk, audit=audit, student=self.student_check, allowed=self.allowed)
         if op != "owner_token":
             return {"ok": False, "message": "모르는 명령"}
         if self.alarm.configured():                      # 마지막 수단: 인증 앱이 있으면 받지 않음
@@ -233,35 +234,6 @@ class Core:
         word = {owner_token.REVOKED: "자동 폐기됨", owner_token.REQUESTED: "폐기 요청됨"}.get(revoked, "폐기 실패")
         audit.add("소유자 토큰(콘솔)", detail=f"{who_is.login} 확인 · {s.wants} 승인 · {word}", **who)
         return {"ok": True, "login": who_is.login, "revoked": revoked, "wants": s.wants}
-
-
-    def _maintain(self, req: dict) -> dict:
-        """틀린 횟수·경보·기기 차단 되돌리기(admin_unlock.bat). 창이 한 말을 믿지 않고 여기서 다시 확인함."""
-        a, gk, audit, what = self.alarm, self.gatekeeper, self.audit, req.get("what")
-        if not isinstance(what, list) or not what or not all(w in limits.WHAT for w in what):
-            return {"ok": False, "message": "모르는 항목"}
-        if self.control.active() is not None:
-            return {"ok": False, "message": "그사이 관리 서버가 잠겼습니다. 다시 실행해 잠금부터 푸세요."}
-        wait = gk.locked(*limits.CONSOLE)
-        if wait:
-            return {"ok": False, "message": f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요."}
-        if a.configured():
-            how, ok = "인증 앱", a.verify(str(req.pop("code", "")))
-        elif limits.APP_ONLY & set(what):
-            return {"ok": False, "message": "인증 앱 코드로만 할 수 있습니다. " + AL.SETUP_HINT}
-        else:
-            try:
-                how, ok = "학번·비밀번호", self.student_check(str(req.pop("id", "")), str(req.pop("password", "")))
-            except checks.NotConfigured as exc:
-                return {"ok": False, "message": str(exc)}
-        words = " · ".join({"fails": "틀린 횟수", "alarm": "경보", "unblock": "기기 차단"}[w] for w in limits.WHAT if w in what)
-        if not ok:
-            gk.fail(*limits.CONSOLE)
-            return {"ok": False, "miss": True}
-        gk.passed(*limits.CONSOLE)
-        limits.apply(what, a, gk)
-        audit.add("제한 초기화", detail=f"{words} · {how} · 서버 PC")
-        return {"ok": True}
 
 
 # ---------------------------------------------------------------------------

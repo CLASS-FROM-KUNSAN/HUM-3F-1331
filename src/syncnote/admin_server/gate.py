@@ -169,13 +169,30 @@ class Gatekeeper:
             return len(gone)
 
     # -- 접속 중인 기기 ---------------------------------------------------------
-    def active(self, me: Session) -> list[dict]:
+    def _entered(self) -> list[Session]:
+        """게이트를 모두 지난, 아직 끝나지 않은 접속(잠금을 쥔 채로 부름)."""
         t = self.now()
+        return [s for s in self._sessions.values()
+                if s.step == "done" and t - s.seen <= self.idle_sec and t - s.created <= ABSOLUTE_SEC]
+
+    def active(self, me: Session) -> list[dict]:
         with self._lock:
-            items = [s for s in self._sessions.values()
-                     if s.step == "done" and t - s.seen <= self.idle_sec and t - s.created <= ABSOLUTE_SEC]
             return [{"device": s.device_name, "ip": s.ip, "user": s.pc_user, "since": int(s.created),
-                     "me": s is me} for s in sorted(items, key=lambda s: (s is not me, -s.created))]
+                     "me": s is me} for s in sorted(self._entered(), key=lambda s: (s is not me, -s.created))]
+
+    def listing(self) -> list[dict]:
+        """서버 PC 창에 보여 줄 접속. 쿠키 값은 고르는 데 쓸 앞 8자만."""
+        with self._lock:
+            return [{"id": s.sid[:8], "device": s.device_name, "ip": s.ip, "user": s.pc_user, "since": int(s.created)}
+                    for s in sorted(self._entered(), key=lambda s: -s.created)]
+
+    def drop(self, ids: list[str]) -> list[Session]:
+        """앞 8자로 고른 접속을 끊음."""
+        with self._lock:
+            gone = [s for s in self._entered() if s.sid[:8] in ids]
+            for s in gone:
+                self._sessions.pop(s.sid, None)
+            return gone
 
     def revoke_others(self, me: Session) -> int:
         with self._lock:

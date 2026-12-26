@@ -1917,7 +1917,7 @@ def cmd_admin_totp_reset(args) -> int:
 
 def cmd_admin_unlock(args) -> int:
     """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함.
-    잠겨 있지 않으면 틀린 횟수 · 경보 · 기기 차단 되돌리기."""
+    잠겨 있지 않으면 관리 서버와 중계의 접속 · 틀린 횟수 · 경보 · 활동 기록 · 허용 기기 관리."""
     from .admin_server import server, unlock
 
     if sys.stdin is None or not sys.stdin.isatty():
@@ -1927,9 +1927,9 @@ def cmd_admin_unlock(args) -> int:
     owner, repo = server.admin_repo(cfg)
     _admin_sweep(cfg, layout)
     try:
-        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
+        return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir), config=cfg.path).run(new_app=args.new_app)
     except (KeyboardInterrupt, EOFError):
-        print("\n그만두었습니다. 바꾼 것이 없습니다.")
+        print("\n그만두었습니다. 끝냈다고 나온 것까지만 바뀌었습니다.")
         return 1
 
 
@@ -2808,7 +2808,7 @@ def cmd_audio_tools(args) -> int:
 _STREAM_FLAGS = {
     "server": "server", "source": "source", "device": "device", "codec": "codec",
     "bitrate": "bitrate_kbps", "port": "port", "minutes": "max_duration_minutes",
-    "idle_stop": "idle_stop_minutes", "mode": "ts_mode",
+    "idle_stop": "idle_stop_minutes", "mode": "ts_mode", "auth": "auth",
 }
 
 
@@ -2825,10 +2825,13 @@ def _stream_settings(cfg, args):
         # max_duration_minutes(기본: 롤백 순환)와 달리 멈춥니다. 시간표 수업
         # 중이면 그래도 시간표가 우선입니다.
         s.on_max_duration = "stop"
+    if getattr(args, "screen", None) is not None:
+        s.screen.enabled = args.screen
     if getattr(args, "no_tailscale", False):
         s.ts_enabled = False
     if getattr(args, "no_issue", False):
         s.issue.enabled = False
+    live.narrow(s)
     return s
 
 
@@ -2849,7 +2852,17 @@ def _stream_notifier(cfg, layout, s, *, dry_run: bool):
         log.warning("송출 링크를 이슈로 올리지 않습니다: %s ([stream.issue] owner/repo)", exc)
         return None
     return notify.IssueNotifier(s.issue, client=client, store=_store(layout, "stream"),
-                                dry_run=dry_run)
+                                dry_run=dry_run, login=s.login)
+
+
+def _stream_alarm(cfg):
+    """중계 경보를 관리 서버와 같은 비공개 알림으로. 실패해도 중계와 경보는 그대로."""
+    def tell(why: str) -> None:
+        try:
+            _admin_notifier(cfg)("alarm", f"중계(stream): {why}. 듣는 접속은 모두 인증 앱 코드까지 확인합니다.")
+        except Exception as exc:  # noqa: BLE001
+            log.warning("중계 경보를 알리지 못했습니다: %s", type(exc).__name__)
+    return tell
 
 
 def cmd_stream_start(args) -> int:
@@ -2858,7 +2871,8 @@ def cmd_stream_start(args) -> int:
     cfg, layout = _load(args)
     s = _stream_settings(cfg, args)
     session = live.Session(settings=s, label=args.label or "", machine=cfg.machine_label,
-                           dry_run=args.dry_run, slots=live.timetable(cfg, s))
+                           dry_run=args.dry_run, slots=live.timetable(cfg, s),
+                           state=layout.state, on_alarm=_stream_alarm(cfg))
     try:
         live.check(s)
         notifier = _stream_notifier(cfg, layout, s, dry_run=args.dry_run)
@@ -2870,6 +2884,7 @@ def cmd_stream_start(args) -> int:
 
 def cmd_stream_schedule(args) -> int:
     """시간표대로 기다렸다가 수업마다 송출합니다. 수업 끝 = 송출 끝."""
+    from .admin_server import checks
     from .recorder import schedule as sched
     from .stream import capture, live, tailnet
 
@@ -2896,8 +2911,12 @@ def cmd_stream_schedule(args) -> int:
                  nxt.start.strftime("%m-%d %H:%M"), nxt.end.strftime("%H:%M"))
         if not sched.wait_until(nxt.start):
             return 0
+        now_allowed = checks.allowed_in(cfg.path, "stream")   # 기다리는 사이 admin_unlock.bat 이나 설정 창에서 바꿨을 수 있음
+        if now_allowed is not None:
+            s.allowed_devices = now_allowed
         session = live.Session(settings=s, label=nxt.name, machine=cfg.machine_label,
-                               dry_run=args.dry_run, until=nxt.end, slots=slots)
+                               dry_run=args.dry_run, until=nxt.end, slots=slots,
+                               state=layout.state, on_alarm=_stream_alarm(cfg))
         try:
             code = session.run(_stream_notifier(cfg, layout, s, dry_run=args.dry_run))
         except (live.StreamError, tailnet.TailscaleError, capture.CaptureError) as exc:
@@ -2911,7 +2930,7 @@ def cmd_stream_schedule(args) -> int:
 
 
 def cmd_stream_link(args) -> int:
-    from .stream import live, tailnet
+    from .stream import gate, live, tailnet
 
     cfg, layout = _load(args)
     s = _stream_settings(cfg, args)
@@ -2932,14 +2951,19 @@ def cmd_stream_link(args) -> int:
     print(f"  이 기기    : {node.dns_name or '(MagicDNS 없음)'}  {node.ipv4}")
     print(f"  tailnet    : {node.tailnet}")
     print(f"  노출 방식  : {s.ts_mode}" + (
-        "  (Tailscale 앱 없이 토큰 링크로)" if s.ts_mode == "funnel" else "  (tailnet 전용)"))
+        "  (Tailscale 앱 없이도 열림)" if s.ts_mode == "funnel" else "  (tailnet 전용)"))
+    if s.login:
+        saved = gate.ready()
+        ok = ok and saved
+        print(f"  확인       : {'[O] 기기 → 학번 → Windows 계정 (관리 서버와 같은 게이트, 접속은 따로)' if saved else '[X] ' + gate.NOT_READY}")
+    print(f"  화면       : {f'켜짐 ({s.screen.fps}fps, 보는 사람이 있을 때만)' if s.screen.enabled else '꺼짐 ([stream.screen] enabled 또는 --screen)'}")
     try:
         live.check(s)
         port = s.ic_port if s.server == "icecast" else s.port
-        path = s.ic_mount if s.server == "icecast" else s.path
+        path = s.ic_mount if s.server == "icecast" else "/" if s.login else s.path
         link = tailnet.build_link(node, mode=s.ts_mode, port=port, https_port=s.ts_https_port,
                                   path=path, use_magicdns=s.ts_use_magicdns)
-        if s.require_token and s.server != "icecast":
+        if s.require_token and s.server != "icecast" and not s.login:
             link += "?t=<고정 토큰>" if s.token else "?t=<송출마다 새 토큰>"
         print(f"  링크       : {link}")
         if s.ts_mode != "direct":
@@ -2952,8 +2976,8 @@ def cmd_stream_link(args) -> int:
         ok = False
     iss = s.issue
     if iss.enabled:
-        print(f"  이슈       : {iss.owner}/{iss.repo}  labels={iss.labels}  on_change={iss.on_change}"
-              f"  토큰 {'포함' if iss.include_token else '가림'}")
+        print(f"  이슈       : {iss.owner}/{iss.repo}  labels={iss.labels}  on_change={iss.on_change}  "
+              + ("public 저장소도 됨" if s.login else f"토큰 {'포함' if iss.include_token else '가림'}"))
     else:
         print("  이슈       : 올리지 않음")
     return 0 if ok else 1
@@ -2964,6 +2988,7 @@ def cmd_stream_cleanup(args) -> int:
 
     cfg, _ = _load(args)
     s = live.settings_from(cfg)
+    live.narrow(s)
     if s.ts_mode == "direct":
         print("direct 모드는 정리할 tailscale serve 가 없습니다.")
         return 0
@@ -3327,7 +3352,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
     p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
 
-    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 틀린 횟수 되돌리기(scripts\\admin_unlock.bat)")
+    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 관리 서버와 중계 관리(scripts\\admin_unlock.bat)")
     p.add_argument("--new-app", action="store_true", help="잠겼는데 폰도 잃어버렸을 때: 나머지 세 가지와 보안 질문을 확인한 뒤 새로 등록")
     p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
 
@@ -3382,7 +3407,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # --- stream (실시간 송출) ---
     st = sub.add_parser(
-        "stream", help="실시간 오디오 송출 (Tailscale 망, 링크를 GitHub 이슈로)"
+        "stream", help="실시간 소리·화면 송출 (Tailscale, 링크를 GitHub 이슈로)"
     ).add_subparsers(dest="sub", required=True)
 
     def _stream_opts(p):
@@ -3393,7 +3418,10 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--bitrate", type=int, help="kbps")
         p.add_argument("--port", type=int, help="내장 서버 포트")
         p.add_argument("--mode", choices=["direct", "serve", "funnel"],
-                       help="Tailscale 노출 방식 (기본 funnel: 앱 없는 사람도 토큰 링크로)")
+                       help="Tailscale 노출 방식 (기본 serve. funnel 은 --auth token 일 때만)")
+        p.add_argument("--auth", choices=["login", "token"], help="기기·학번·Windows 계정 게이트(기본) 또는 링크의 토큰")
+        p.add_argument("--screen", action=argparse.BooleanOptionalAction, default=None,
+                       help="화면도 중계 (녹화와 따로, 로그인한 사람만)")
         p.add_argument("--no-tailscale", action="store_true", help="127.0.0.1 에서만 (이슈 없음)")
         p.add_argument("--no-issue", action="store_true", help="이슈를 올리지 않음")
 
