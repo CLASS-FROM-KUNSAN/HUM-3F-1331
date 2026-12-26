@@ -7,7 +7,7 @@ import json
 import pytest
 
 from syncnote.admin_server import alarm as AL
-from syncnote.admin_server import checks, control, core, enroll, report, totp
+from syncnote.admin_server import checks, control, core, enroll, local, report, totp
 from syncnote.admin_server.gate import Gatekeeper
 
 RFC = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"           # RFC 6238 시험용(ASCII 12345678901234567890)
@@ -231,7 +231,19 @@ def test_a_damaged_or_missing_alarm_file_does_not_turn_it_off(tmp_path):
 
 
 # -- 서버 PC 등록 -----------------------------------------------------------------
-def test_enrolment_saves_only_after_the_app_shows_the_right_code():
+class Kept:
+    """이미 보안 질문을 정해 둔 PC."""
+
+    def state(self):
+        return "ok"
+
+
+def _tries(w, tmp_path):
+    return local.Tries(tmp_path / "t.json", lambda: w.t)
+
+
+def test_enrolment_saves_only_after_the_app_shows_the_right_code(tmp_path, monkeypatch):
+    monkeypatch.setattr(enroll.recovery, "challenge", lambda *a, **k: True)
     w, saved, says = World(secret=""), [], []
 
     def answers(q):
@@ -241,18 +253,18 @@ def test_enrolment_saves_only_after_the_app_shows_the_right_code():
         answers.n += 1
         return "000000" if answers.n == 1 else totp.code_at(key, int(w.t // 30))
     answers.n = 0
-    assert enroll.run(w.alarm, control.Control(None), offer=True, ask=answers, say=says.append, save=saved.append, interactive=True) == 0
+    assert enroll.run(w.alarm, control.Control(None), Kept(), _tries(w, tmp_path), offer=True, ask=answers, say=says.append, save=saved.append, interactive=True) == 0
     assert len(saved) == 1 and len(saved[0]) == 32
     w2, saved2 = World(secret=""), []
-    assert enroll.run(w2.alarm, control.Control(None), ask=lambda q: "000000", say=lambda s: None, save=saved2.append, interactive=True) == 1
+    assert enroll.run(w2.alarm, control.Control(None), Kept(), _tries(w2, tmp_path), ask=lambda q: "000000", say=lambda s: None, save=saved2.append, interactive=True) == 1
     assert saved2 == []
 
 
-def test_offer_never_waits_for_input_without_a_person():
+def test_offer_never_waits_for_input_without_a_person(tmp_path):
     def ask(q):
         raise AssertionError(q)
     says = []
-    assert enroll.run(World(secret="").alarm, control.Control(None), offer=True, ask=ask, say=says.append, interactive=False) == 1
+    assert enroll.run(World(secret="").alarm, control.Control(None), Kept(), None, offer=True, ask=ask, say=says.append, interactive=False) == 1
     assert "setup.bat" in says[0]
 
 
@@ -272,7 +284,7 @@ def test_the_app_cannot_be_replaced_while_locked(tmp_path):
     c.engage("x")
     for kw in ({"reset": True}, {"offer": True}, {}):
         for secret in (RFC, ""):
-            assert enroll.run(World(secret=secret).alarm, c, ask=lambda q: "y", say=says.append,
+            assert enroll.run(World(secret=secret).alarm, c, Kept(), None, ask=lambda q: "y", say=says.append,
                               save=lambda s: pytest.fail("저장하면 안 됨"), interactive=True, **kw) == 1
     assert all("admin_unlock.bat" in x for x in says)
 

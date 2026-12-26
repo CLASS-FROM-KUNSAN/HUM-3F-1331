@@ -226,6 +226,25 @@ class Gatekeeper:
         with self._lock:
             self._fails.pop((ip, gate), None)
 
+    def limits(self, *, skip: tuple[str, str] | None = None) -> list[dict]:
+        """남아 있는 틀린 횟수·막힘(서버 PC 창에 보여 줄 것). 합계는 ip 가 '*'."""
+        t = self.now()
+        with self._lock:
+            out = [{"gate": g, "ip": ip, "count": f.count or (MAX_FAILS if f.until > t else 0),
+                    "wait": max(0, int(f.until - t + 0.999))} for (ip, g), f in self._fails.items()
+                   if (ip, g) != skip and (f.count or f.until > t or f.locks)]
+        for g in GLOBAL_CAP:
+            wait = self.global_locked(g)
+            n = len(self._global.get(g, []))
+            if n:
+                out.append({"gate": g, "ip": "*", "count": n, "wait": wait})
+        return out
+
+    def reset_fails(self, *, keep: tuple[str, str] | None = None) -> None:
+        with self._lock:
+            self._fails = {k: v for k, v in self._fails.items() if k == keep}
+            self._global.clear()
+
     # -- 단계 진행 ------------------------------------------------------------
     def advance(self, s: Session, gate: str, *, who: str) -> None:
         """gate 통과. 호출 전에 s.step == gate 인지 확인할 것(order_ok)."""

@@ -1,5 +1,7 @@
 """침해 잠금 풀기 — 서버 PC 에서 scripts\\admin_unlock.bat 으로만(python -m syncnote admin-unlock).
 
+잠겨 있지 않으면 틀린 횟수·경보·기기 차단을 되돌립니다(maintain, 항목은 limits.py). 아래는 잠겨 있을 때입니다.
+
 네 가지가 모두 맞아야 합니다: ① 학번 ② 비밀번호(이 PC 에 저장된 eClass 값) ③ GitHub 소유자 토큰(repo + workflow,
 확인 뒤 폐기) ④ 인증 앱 코드. ①②는 이 Windows 계정의 키링과 비교하므로 다른 계정으로 실행하면 풀 수 없습니다.
 
@@ -16,51 +18,28 @@ import json
 import os
 import subprocess
 import time
-import unicodedata
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import channel, checks, enroll, owner_token
-from .alarm import Alarm, stored_secret
+from . import channel, checks, console, enroll, limits, owner_token, recovery
+from .alarm import SETUP_HINT, Alarm, stored_secret
 from .audit import Audit
 from .control import Control
+from .local import (  # noqa: F401
+    MAX_TRIES,
+    WAIT_SEC,
+    Tries,
+    norm_code,
+    norm_id,
+    norm_password,
+    norm_token,
+)
 
 BAT = "scripts\\admin_unlock.bat"
 PROOF_SEC = 10 * 60
-MAX_TRIES, WAIT_SEC = 5, 10 * 60
 TOKENS_URL = "https://github.com/settings/tokens"
 NEW_TOKEN_URL = "https://github.com/settings/tokens/new?scopes=repo,workflow&description=sync-note-unlock-"
-
-
-# ---------------------------------------------------------------------------
-# 정규화 — 붙여 넣다 섞인 것만 걷어 냄. 뜻이 달라질 수 있는 것은 고치지 않음
-# ---------------------------------------------------------------------------
-def _bare(text: str) -> str:
-    """전각 → 반각, 공백·줄바꿈·안 보이는 글자 제거."""
-    return "".join(c for c in unicodedata.normalize("NFKC", text)
-                   if not c.isspace() and unicodedata.category(c) not in ("Cf", "Cc"))
-
-
-def norm_id(text: str) -> str:
-    return _bare(text)
-
-
-def norm_password(text: str) -> str:
-    """줄 끝만 뗌. 공백이나 전각 글자도 비밀번호의 일부일 수 있어 그대로 비교."""
-    return text.rstrip("\r\n")
-
-
-def norm_token(text: str) -> str:
-    t = _bare(text).strip("\"'`")
-    for head in ("Authorization:", "Bearer", "token"):
-        if t.lower().startswith(head.lower()):
-            t = t[len(head):]
-    return t
-
-
-def norm_code(text: str) -> str:
-    return _bare(text).replace("-", "")
 
 
 # ---------------------------------------------------------------------------
@@ -80,37 +59,6 @@ def proof_ok(secret: str, lock: dict, req: dict, now: float) -> bool:
     if not secret or not isinstance(at, int) or isinstance(at, bool) or not isinstance(proof, str) or not proof.isascii():
         return False
     return -60 <= now - at <= PROOF_SEC and hmac.compare_digest(proof, _mac(secret, lock, at))
-
-
-# ---------------------------------------------------------------------------
-# 틀린 횟수(창을 닫았다 열어도 남음)
-# ---------------------------------------------------------------------------
-class Tries:
-    def __init__(self, path: Path, now: Callable[[], float]) -> None:
-        self.path, self.now = path, now
-
-    def _read(self) -> dict:
-        try:
-            d = json.loads(self.path.read_text(encoding="utf-8"))
-            return {"n": int(d["n"]), "until": float(d["until"])}
-        except (OSError, ValueError, KeyError, TypeError):
-            return {"n": 0, "until": 0.0}
-
-    def _write(self, d: dict) -> None:
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.path.write_text(json.dumps(d), encoding="utf-8")
-
-    def wait(self) -> int:
-        return max(0, int(self._read()["until"] - self.now() + 0.999))
-
-    def miss(self) -> int:
-        """틀림 하나 → 남은 기회(0 이면 이제 기다려야 함)."""
-        n = self._read()["n"] + 1
-        self._write({"n": 0, "until": self.now() + WAIT_SEC} if n >= MAX_TRIES else {"n": n, "until": 0.0})
-        return max(0, MAX_TRIES - n)
-
-    def reset(self) -> None:
-        self.path.unlink(missing_ok=True)
 
 
 def web_guard(action: str, data_dir: Path) -> int:
@@ -140,10 +88,14 @@ class Unlocker:
     now: Callable[[], float] = time.time
     sleep: Callable[[float], None] = time.sleep
     notify: Callable[[str, str], object] | None = None      # 민감한 상황의 이중 안내(비공개 권고 + 메일)
+    pepper: Callable[[], str] = recovery._pepper
+    save_pepper: Callable[[str], None] = recovery._save_pepper
+    talk: Callable[[dict], dict] | None = None                # 떠 있는 본체에 명령(console.ask)
     control: Control = field(init=False)
     alarm: Alarm = field(init=False)
     audit: Audit = field(init=False)
     tries: Tries = field(init=False)
+    rec: recovery.Recovery = field(init=False)
 
     def __post_init__(self) -> None:
         import getpass
@@ -154,6 +106,8 @@ class Unlocker:
         self.alarm = Alarm(path_of(self.state), secret=self.secret, now=self.now)
         self.audit = Audit(d / "audit.jsonl", now=self.now)
         self.tries = Tries(d / "unlock_tries.json", self.now)
+        self.rec = recovery.Recovery(self.state, pepper=self.pepper, save_pepper=self.save_pepper, now=self.now)
+        self.talk = self.talk or (lambda req: console.ask(self.state, req))
 
     def _notify(self, kind: str, text: str) -> None:
         if self.notify is None:
@@ -165,28 +119,99 @@ class Unlocker:
         except Exception:  # noqa: BLE001 — 알림 실패로 해제 흐름을 멈추지 않음
             pass
 
-    def _miss(self, what: str) -> int:
-        left = self.tries.miss()
-        if not left:
-            self._notify("unlock_blocked", f"서버 PC 의 잠금 해제(admin_unlock.bat)에서 {MAX_TRIES}번 틀려 "
+    def _miss(self, what: str, title: str = "잠금 해제") -> int:
+        self.audit.add(title, ok=False, detail=f"{what} 확인 실패 · 서버 PC")
+        self.say(self.tries.missed(what))
+        if self.tries.wait():
+            self._notify("unlock_blocked", f"서버 PC 의 admin_unlock.bat({title})에서 {MAX_TRIES}번 틀려 "
                                            f"{WAIT_SEC // 60}분 동안 막았습니다. 마지막으로 틀린 것: {what}. 직접 한 것이 "
                                            "아니면 그 PC 에 누가 있는지 확인하세요.")
-        self.audit.add("잠금 해제", ok=False, detail=f"{what} 확인 실패 · 서버 PC")
-        self.say(f"{what} 확인에 실패했습니다. " + (f"{left}번 더 틀리면 {WAIT_SEC // 60}분 동안 막힙니다." if left else
-                                          f"{WAIT_SEC // 60}분 뒤에 다시 하세요."))
         return 1
+
+    # -- 잠겨 있지 않을 때 --------------------------------------------------------
+    def maintain(self) -> int:
+        """틀린 횟수 · 경보 · 기기 차단 되돌리기. 횟수는 본체 메모리에 있어 본체에 시키고, 본체가 코드를 직접 확인함."""
+        say, title = self.say, "제한 초기화"
+        try:
+            got = self.talk({"op": "limits"})
+            up = True
+        except ConnectionError:
+            got, up = {"ok": True, **limits.view(self.alarm, None)}, False
+        if not got.get("ok") or "fails" not in got:
+            say("떠 있는 관리 서버가 예전 판이라 할 수 없습니다. 관리 서버를 다시 켠 뒤 하세요.")
+            return 1
+        if not up:
+            say("관리 서버가 꺼져 있습니다. 틀린 횟수는 켤 때 0 부터라 되돌릴 것이 없습니다.")
+        can, text = limits.todo(got), limits.lines(got)
+        if not can:
+            say("관리 서버는 잠겨 있지 않고, 되돌릴 것도 없습니다.")
+            return 0
+        names = {"fails": "틀린 횟수와 막힘 지우기", "alarm": "경보 해제", "unblock": "차단한 기기 모두 풀기"}
+        say("관리 서버는 잠겨 있지 않습니다. 되돌릴 수 있는 것:")
+        for n, w in enumerate(can, 1):
+            say(f"  {n}. {names[w]}")
+            for line in text[w]:
+                say(f"       {line}")
+        raw = norm_code(self.ask("번호(여러 개는 1,2 처럼, 그만두려면 Enter): "))
+        if not raw:
+            return 0
+        picks = raw.split(",")
+        if not all(x.isascii() and x.isdecimal() and 1 <= int(x) <= len(can) for x in picks):
+            say("번호가 맞지 않습니다. 아무것도 바꾸지 않았습니다.")
+            return 1
+        what = [w for n, w in enumerate(can, 1) if str(n) in {str(int(x)) for x in picks}]
+        stop = self.tries.blocked()
+        if stop:
+            say(stop)
+            return 1
+        req: dict = {"op": "maintain", "what": what}
+        if got["totp"]:
+            proof = "인증 앱 코드"
+            req["code"] = norm_code(self.ask("인증 앱 6자리 코드: "))
+        elif limits.APP_ONLY & set(what):
+            say("경보 해제와 기기 차단 풀기는 인증 앱 코드로만 할 수 있습니다. " + SETUP_HINT)
+            return 1
+        else:
+            proof = "학번·비밀번호"
+            req["id"], req["password"] = norm_id(self.ask("학번: ")), norm_password(self.hidden("비밀번호: "))
+        if up:
+            try:
+                r = self.talk(req)
+            except ConnectionError as exc:
+                say(str(exc))
+                return 1
+            finally:
+                req.clear()
+        elif self.alarm.verify(req["code"]):                 # 본체가 꺼져 있으면 디스크의 경보·차단만
+            limits.apply(what, self.alarm, None)
+            self.audit.add(title, detail=f"{' · '.join(names[w] for w in what)} · {proof} · 서버 PC")
+            r = {"ok": True}
+        else:
+            r = {"ok": False, "miss": True}
+        if not r.get("ok"):
+            if r.get("miss"):
+                return self._miss(proof, title)
+            say(str(r.get("message", "본체가 거절했습니다.")))
+            return 1
+        self.tries.reset()
+        say("되돌렸습니다: " + ", ".join(names[w] for w in what))
+        if "fails" in what and any(f["gate"] == "pc" for f in got["fails"]):
+            say("Windows 가 계정을 따로 잠갔을 수 있습니다. 맞는 비밀번호도 안 되면 10분쯤 뒤에 다시 하세요.")
+        return 0
 
     def run(self, *, new_app: bool = False) -> int:
         say, lock = self.say, self.control.active()
         if lock is None:
-            say("관리 서버는 잠겨 있지 않습니다.")
-            return 0
+            if new_app:
+                say("관리 서버가 잠겨 있지 않습니다. 폰을 잃어버렸으면 scripts\\admin_totp_reset.bat 을 실행하세요.")
+                return 1
+            return self.maintain()
         say(f"관리 서버가 잠겨 있습니다. 사유: {lock.get('reason')}")
         if lock.get("detail"):
             say(f"  {str(lock['detail'])[:300]}")
-        wait = self.tries.wait()
-        if wait:
-            say(f"여러 번 틀려 막혀 있습니다. {wait // 60 + 1}분 뒤에 다시 하세요.")
+        stop = self.tries.blocked() or (self.rec.tries.blocked() if new_app else "")
+        if stop:
+            say(stop)
             return 1
         if not (self.owner and self.repo):
             say("config.toml 의 [admin_server] repo 가 비었거나 잘못돼 GitHub 소유자를 확인할 수 없습니다.")
@@ -225,7 +250,14 @@ class Unlocker:
             tok = cand
             if new_app or not self.alarm.configured():
                 say("\n4/4 인증 앱을 " + ("새로 등록합니다." if self.alarm.configured() else "먼저 등록합니다."))
-                if not enroll.register(self.alarm, ask=self.ask, say=say, save=self.save_secret):
+                if self.rec.state() == "ok":               # 질문을 정해 뒀으면 바꿀 때 질문까지
+                    if not recovery.challenge(self.rec, hidden=self.hidden, say=say):
+                        self.audit.add("잠금 해제", ok=False, detail="보안 질문 확인 실패 · 서버 PC")
+                        return 1
+                elif self.alarm.configured():
+                    self.audit.add("잠금 해제", detail="보안 질문이 없거나 바뀌어 세 가지만으로 인증 앱을 바꿈 · 서버 PC")
+                if not enroll.register(self.alarm, self.rec, ask=self.ask, hidden=self.hidden, say=say,
+                                       save=self.save_secret, known=(sid,)):
                     return self._miss("인증 앱 등록")
             elif not self.alarm.verify(norm_code(self.ask("4/4 인증 앱 6자리 코드: "))):
                 return self._miss("인증 앱 코드")

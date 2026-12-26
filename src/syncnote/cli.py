@@ -1838,22 +1838,53 @@ def cmd_admin_server(args) -> int:
 
 
 def cmd_admin_totp(args) -> int:
-    """관리 서버 인증 앱 등록 · 경보 해제(서버 PC 에서만)."""
-    from .admin_server import alarm, control, enroll
+    """관리 서버 인증 앱 등록 · 보안 질문 · 경보 해제(서버 PC 에서만)."""
+    import time
+
+    from .admin_server import alarm, control, enroll, local, recovery
 
     cfg, layout = _load(args)
     if args.offer and not bool((cfg.get("admin_server", {}) or {}).get("enabled", True)):
         return 0
     try:
-        return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state), offer=args.offer,
-                          reset=args.reset)
+        return enroll.run(alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
+                          recovery.Recovery(layout.state, now=time.time),
+                          local.Tries(layout.state / "admin_server" / "unlock_tries.json", time.time),
+                          offer=args.offer, reset=args.reset, known=(str(cfg.get("eclass.username", "") or ""),))
     except (KeyboardInterrupt, EOFError):              # 입력이 없는 창(Windows 의 NUL 은 터미널처럼 보임)
         print("\n그만두었습니다. 등록하려면 서버 PC 에서 scripts\\doctor.bat 을 실행하세요.")
         return 0 if args.offer else 1
 
 
+def cmd_admin_totp_reset(args) -> int:
+    """인증 앱을 잃어버렸을 때 등록 지우기(서버 PC 에서만): 보안 질문에 모두 맞아야 함."""
+    import time
+
+    from .admin_server import alarm, audit, control, recovery, report, server, totp_reset
+
+    cfg, layout = _load(args)
+    owner, repo = server.admin_repo(cfg)
+
+    def alert(text: str) -> None:
+        try:
+            report.ReportCode(owner, repo).alert(text)
+            print("GitHub 비공개 알림을 남겼습니다.")
+        except Exception as exc:  # noqa: BLE001 — 알림이 안 돼도 지우는 일은 끝냄
+            print(f"GitHub 에 알리지 못했습니다: {exc}")
+
+    try:
+        return totp_reset.Resetter(
+            alarm.Alarm(alarm.path_of(layout.state)), control.Control(layout.state),
+            recovery.Recovery(layout.state, now=time.time), audit.Audit(layout.state / "admin_server" / "audit.jsonl"),
+            alert=alert, known=(str(cfg.get("eclass.username", "") or ""),)).run()
+    except (KeyboardInterrupt, EOFError):
+        print("\n그만두었습니다.")
+        return 1
+
+
 def cmd_admin_unlock(args) -> int:
-    """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함."""
+    """관리 서버 침해 잠금 풀기(서버 PC 에서만): 학번 · 비밀번호 · GitHub 토큰 · 인증 앱이 모두 맞아야 함.
+    잠겨 있지 않으면 틀린 횟수 · 경보 · 기기 차단 되돌리기."""
     from .admin_server import server, unlock
 
     if sys.stdin is None or not sys.stdin.isatty():
@@ -1864,7 +1895,7 @@ def cmd_admin_unlock(args) -> int:
     try:
         return unlock.Unlocker(layout.state, owner, repo, Path(cfg.data_dir)).run(new_app=args.new_app)
     except (KeyboardInterrupt, EOFError):
-        print("\n그만두었습니다. 잠금은 그대로입니다.")
+        print("\n그만두었습니다. 바꾼 것이 없습니다.")
         return 1
 
 
@@ -3256,11 +3287,14 @@ def build_parser() -> argparse.ArgumentParser:
 
     p = sub.add_parser("admin-totp", help="관리 서버 인증 앱(TOTP) 등록 · 경보 해제")
     p.add_argument("--offer", action="store_true", help="setup·doctor 용: 등록할지 먼저 물음")
-    p.add_argument("--reset", action="store_true", help="폰을 잃어버렸을 때: 새로 등록(잠긴 동안에는 안 됨)")
+    p.add_argument("--reset", action="store_true", help="폰을 바꿀 때: 지금 코드를 넣고 새로 등록(잃어버렸으면 admin-totp-reset)")
     p.set_defaults(func=cmd_admin_totp, lenient_config=True)
 
-    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기(scripts\\admin_unlock.bat)")
-    p.add_argument("--new-app", action="store_true", help="폰을 잃어버렸을 때: 나머지 세 가지를 확인한 뒤 새로 등록")
+    p = sub.add_parser("admin-totp-reset", help="인증 앱을 잃어버렸을 때: 보안 질문으로 등록 지우기(scripts\\admin_totp_reset.bat)")
+    p.set_defaults(func=cmd_admin_totp_reset, lenient_config=True)
+
+    p = sub.add_parser("admin-unlock", help="관리 서버 침해 잠금 풀기 · 평소에는 틀린 횟수 되돌리기(scripts\\admin_unlock.bat)")
+    p.add_argument("--new-app", action="store_true", help="잠겼는데 폰도 잃어버렸을 때: 나머지 세 가지와 보안 질문을 확인한 뒤 새로 등록")
     p.set_defaults(func=cmd_admin_unlock, lenient_config=True)
 
     p = sub.add_parser("admin-audit", help="관리 서버 활동 기록의 봉인 사슬 점검(scripts\\admin_audit.bat)")

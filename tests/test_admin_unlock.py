@@ -29,6 +29,7 @@ class PC:
         self.c = control.Control(tmp_path)
         f = tmp_path / "web.py"
         f.write_text("v1", encoding="utf-8")
+        self.pepper, self.wrong_answers = "", False
         self.w = guard.Watcher(control=self.c, gatekeeper=Gatekeeper(), audit=Audit(), lockdown=lambda r, d: None,
                                integrity=guard.Integrity(tmp_path, installed=f, repo=f), stop_web=lambda: True,
                                now=lambda: self.t, secret=lambda: self.key)
@@ -38,7 +39,12 @@ class PC:
             token_revoke=lambda t: self.revoked.append(t) or owner_token.REVOKED, secret=lambda: self.key,
             save_secret=lambda s: setattr(self, "key", s), split=lambda: split,
             guard=lambda act, d: self.guards.append(act) or self.guard_rc.get(act, 0), now=lambda: self.t,
-            sleep=lambda s: self.w.tick() if running else None, notify=lambda k, t: self.notes.append((k, t)))
+            sleep=lambda s: self.w.tick() if running else None, pepper=lambda: self.pepper,
+            save_pepper=lambda v: setattr(self, "pepper", v), talk=self.talk,
+            notify=lambda k, t: self.notes.append((k, t)))
+
+    def talk(self, req):
+        raise ConnectionError("꺼짐")
 
     def code(self):
         return totp.code_at(self.key, int(self.t // totp.STEP))
@@ -49,10 +55,18 @@ class PC:
         if "앱에 나온" in q:                         # 새로 등록하는 중: 화면에 나온 키로
             key = next(s for s in self.says if "설정 키" in s).splitlines()[-1].replace(" ", "")
             return totp.code_at(key, int(self.t // totp.STEP))
+        if "위의 번호나" in q:
+            return q.split("질문 ")[1].split(" ")[0]
+        if "하나 더 정할까요" in q:
+            return "n"
         assert "인증 앱" in q
         return self.a["code"] if self.a["code"] is not None else self.code()
 
     def hidden(self, q):
+        if "답" in q or "한 번 더" in q:                # 질문마다 다른 답. "한 번 더" 는 바로 앞 질문
+            if "?" in q:
+                self.q = q.split("?")[0].split("  ")[-1].split(". ")[-1]
+            return "틀린 답" if self.wrong_answers else f"답변 {self.q}!"
         return self.a["pw"] if "비밀번호" in q else self.a["token"]
 
     def check_token(self, tok, owner, repo):
@@ -188,6 +202,17 @@ def test_when_the_server_is_off_it_opens_on_the_next_start(tmp_path):
     assert pc.u.run() == 0 and "꺼져 있어" in pc.text and pc.c.active() is not None
     pc.w.tick()
     assert pc.c.active() is None
+
+
+def test_new_app_also_needs_the_security_questions_once_they_exist(tmp_path):
+    from syncnote.admin_server.recovery import SUGGEST
+    pc = PC(tmp_path).lock()
+    pc.u.rec.save([(q, f"답변 {q.rstrip('?')}") for q in SUGGEST[:5]])
+    pc.wrong_answers = True
+    assert pc.u.run(new_app=True) == 1 and pc.key == KEY and pc.c.active() and pc.revoked == [TOKEN]
+    pc.wrong_answers = False
+    assert pc.u.run(new_app=True) == 0
+    assert pc.key not in ("", KEY) and pc.c.active() is None and len(pc.u.rec.questions()) == 5
 
 
 def test_unlocked_server_asks_nothing(tmp_path):

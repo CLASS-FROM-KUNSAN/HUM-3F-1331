@@ -137,6 +137,7 @@ class Watcher:
                 self.alert("잠금 해제를 거절했습니다: 웹 재설치가 예약돼 있습니다(서버 PC 에서 admin_web_guard.ps1 -Reinstall).")
             elif self.integrity.accept_reinstall():
                 c.release()
+                self.gk.reset_fails()                    # 네 가지를 맞춘 사람이 예전 횟수 때문에 막히지 않게
                 self._seen_lock = False
                 self.rotate()
                 self.republish()

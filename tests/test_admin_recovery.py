@@ -1,0 +1,365 @@
+"""보안 질문 · 인증 앱 등록 지우기(admin_totp_reset.bat) · 틀린 횟수 되돌리기(admin_unlock.bat, 잠겨 있지 않을 때)."""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import pytest
+
+from syncnote import secrets as store
+from syncnote.admin_server import alarm as AL
+from syncnote.admin_server import (
+    checks,
+    console,
+    control,
+    core,
+    enroll,
+    limits,
+    local,
+    recovery,
+    totp,
+    totp_reset,
+    unlock,
+)
+from syncnote.admin_server.audit import Audit
+from syncnote.admin_server.gate import MAX_FAILS, Gatekeeper
+
+ROOT = Path(__file__).resolve().parents[1]
+KEY = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
+SID, PW = "20231234", "school pw"
+PAIRS = [(q, f"나만아는답{n}") for n, q in enumerate(recovery.SUGGEST[:5])]
+
+
+class PC:
+    def __init__(self, tmp_path, *, key=KEY, questions=True):
+        self.t, self.key, self.pepper = 1_800_000_000.0, key, ""
+        self.says, self.alerts, self.asked = [], [], []
+        self.dir = tmp_path
+        now = lambda: self.t  # noqa: E731
+        self.alarm = AL.Alarm(AL.path_of(tmp_path), secret=lambda: self.key, now=now)
+        self.c = control.Control(tmp_path)
+        self.rec = recovery.Recovery(tmp_path, pepper=lambda: self.pepper, now=now,
+                                     save_pepper=lambda v: setattr(self, "pepper", v))
+        self.audit = Audit(tmp_path / "admin_server" / "audit.jsonl", now=now)
+        self.tries = local.Tries(tmp_path / "admin_server" / "unlock_tries.json", now)
+        if questions:
+            self.rec.save(PAIRS)
+        self.answers = dict(PAIRS)
+        self.yes = {"계속할까요": "y", "지금 등록할까요": "n"}
+
+    def ask(self, q):
+        self.asked.append(q)
+        if "앱에 나온" in q:
+            key = next(s for s in reversed(self.says) if "설정 키" in s).splitlines()[-1].replace(" ", "")
+            return totp.code_at(key, int(self.t // totp.STEP))
+        if "위의 번호나" in q:
+            return q.split("질문 ")[1].split(" ")[0]
+        if "하나 더 정할까요" in q:
+            return "n"
+        return next(v for k, v in self.yes.items() if k in q)
+
+    def hidden(self, q):
+        self.asked.append(q)
+        if "한 번 더" not in q:
+            self.q = next(k for k in self.answers if k in q)
+        return self.answers[self.q]
+
+    def reset(self, **kw):
+        def wipe():
+            self.key = ""
+            return True
+        return totp_reset.Resetter(**{**{
+            "alarm": self.alarm, "control": self.c, "rec": self.rec, "audit": self.audit, "alert": self.alerts.append, "ask": self.ask,
+            "hidden": self.hidden, "say": self.says.append, "wipe": wipe, "save": lambda s: setattr(self, "key", s),
+            "tty": lambda: True}, **kw}).run()
+
+    def code(self):
+        self.t += totp.STEP
+        return totp.code_at(self.key, int(self.t // totp.STEP))
+
+    @property
+    def text(self):
+        return "\n".join(self.says)
+
+
+# -- 보안 질문 -------------------------------------------------------------------
+def test_answers_are_compared_by_meaning_not_by_spacing():
+    for a, b in (("군산 초등학교.", "군산초등학교"), ("ＡＢＣ 12", "abc12"), ("\u1100\u1161\u1102\u1161", "가나"), ("Straße", "STRASSE")):
+        assert recovery.norm_answer(a) == recovery.norm_answer(b)
+        assert recovery.norm_answer(recovery.norm_answer(a)) == recovery.norm_answer(a)
+    assert recovery.norm_answer("김밥") != recovery.norm_answer("김빱")
+
+
+@pytest.mark.parametrize(("q", "a", "ok"), [
+    ("좋아한 음식?", "김밥", True), ("좋아한 음식?", "cats", True), ("좋아한 음식?", "cat", False), ("좋아한 음식?", "김", False),
+    ("좋아한 음식?", " .!? ", False), ("좋아한 음식?", "aaaa", False), ("좋아한 음식?", "음식", False),
+    ("좋아한 음식?", "이미쓴답", False), ("좋아한 음식?", "2023 1234", False)])
+def test_weak_answers_are_refused(q, a, ok):
+    assert (recovery.why_weak(q, recovery.norm_answer(a), ["이미쓴답"], known=(SID,)) == "") is ok
+
+
+def test_answers_are_never_stored_and_all_must_match(tmp_path):
+    pc = PC(tmp_path)
+    blob = pc.rec.path.read_text(encoding="utf-8") + pc.pepper
+    assert not any(a in blob or recovery.norm_answer(a) in blob for _, a in PAIRS)
+    good = [a for _, a in PAIRS]
+    assert pc.rec.check(good) and pc.rec.check([f" {a[:3]} {a[3:]}." for a in good])
+    for k in range(5):
+        assert not pc.rec.check([*good[:k], "아님", *good[k + 1:]])
+    assert not pc.rec.check(good[:4]) and not pc.rec.check(good[::-1]) and not pc.rec.check([])
+    with pytest.raises(ValueError):
+        pc.rec.save(PAIRS[:4])
+
+
+def test_swapping_the_question_file_or_the_key_is_noticed(tmp_path):
+    pc, other = PC(tmp_path / "a"), PC(tmp_path / "b")
+    pc.rec.path.write_bytes(other.rec.path.read_bytes())               # 자기 질문으로 바꿔치기
+    assert pc.rec.state() == "broken" and not pc.rec.check([a for _, a in PAIRS])
+    pc.rec.path.unlink()
+    assert pc.rec.state() == "broken"                                  # 없앤 것도 '정한 적 없음' 이 아님
+    other.pepper = ""
+    assert other.rec.state() == "broken"
+    assert PC(tmp_path / "c", questions=False).rec.state() == "none"
+
+
+def test_choosing_needs_five_different_questions_and_a_repeat(tmp_path):
+    replies = iter(["1", "1", "아", "2", "3", "4", "내가 직접 쓴 질문은 무엇일까?", "n"])
+    hid = iter(["첫번째 답", "첫번째답",                      # 1
+                "둘째 답", "둘째 답이 다름",                  # 2: 다시 넣은 것이 다름 → 버림
+                "첫번째 답",                                 # 3: 겹치는 답 → 버림
+                "넷째 답", "넷째 답", "다섯째", "다섯째"])
+    says = []
+    with pytest.raises(StopIteration):                       # 아직 세 개뿐이라 끝나지 않고 계속 물음
+        recovery.choose(ask=lambda q: next(replies), hidden=lambda q: next(hid), say=says.append)
+    out = "\n".join(says)
+    assert all(w in out for w in ("이미 고른 질문", "문장으로", "두 답이 다릅니다", "답이 같습니다")) and "더 정할까요" not in out
+
+
+# -- 등록할 때 강제 ----------------------------------------------------------------
+def test_an_app_cannot_be_registered_without_five_questions(tmp_path):
+    pc = PC(tmp_path, key="", questions=False)
+    pc.yes["지금 등록할까요"] = "y"
+    kw = {"offer": True, "ask": pc.ask, "hidden": pc.hidden, "say": pc.says.append, "interactive": True}
+
+    def quits(q):
+        raise KeyboardInterrupt
+    with pytest.raises(KeyboardInterrupt):
+        enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **{**kw, "hidden": quits}, save=lambda s: pytest.fail("저장하면 안 됨"))
+    assert pc.rec.state() == "none"
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **kw, save=lambda s: setattr(pc, "key", s)) == 0
+    assert pc.key and pc.rec.state() == "ok" and len(pc.rec.questions()) == 5
+
+
+def test_an_app_registered_before_this_version_is_asked_for_questions(tmp_path):
+    pc = PC(tmp_path, questions=False)
+    pc.yes["질문을 정하려면"] = "000000"
+    kw = {"offer": True, "ask": pc.ask, "hidden": pc.hidden, "say": pc.says.append, "interactive": True}
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **kw) == 1 and pc.rec.state() == "none"
+    pc.yes["질문을 정하려면"] = pc.code()
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, **kw) == 0 and pc.rec.state() == "ok"
+
+
+def test_reset_flag_no_longer_replaces_the_app_on_a_yes(tmp_path):
+    pc = PC(tmp_path)
+    kw = {"reset": True, "hidden": pc.hidden, "say": pc.says.append, "interactive": True}
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, ask=lambda q: "y" if "Y/N" in q else "", **kw,
+                      save=lambda s: pytest.fail("저장하면 안 됨")) == 1
+    assert "admin_totp_reset.bat" in pc.text
+    pc.yes["지금 인증 앱의"] = pc.code()
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, ask=pc.ask, **kw, save=lambda s: setattr(pc, "key", s)) == 0
+    assert pc.key != KEY
+
+
+def test_erasing_only_the_key_does_not_skip_the_questions(tmp_path):
+    pc = PC(tmp_path, key="")
+    pc.answers = dict.fromkeys(pc.answers, "모르는 답")
+    assert enroll.run(pc.alarm, pc.c, pc.rec, pc.tries, ask=pc.ask, hidden=pc.hidden, say=pc.says.append,
+                      save=lambda s: pytest.fail("저장하면 안 됨"), interactive=True) == 1
+
+
+@pytest.mark.parametrize("name", ["admin_totp", "admin_recovery"])
+def test_the_secrets_command_cannot_touch_them(name, monkeypatch):
+    monkeypatch.setattr(store, "_keyring", lambda: pytest.fail("키링에 닿으면 안 됨"))
+    for f in (store.delete, store.set_interactive):
+        with pytest.raises(store.SecretsError, match="admin_totp_reset"):
+            f(name)
+
+
+# -- 지우기 스크립트 ----------------------------------------------------------------
+def test_reset_erases_the_app_and_the_questions_after_all_answers(tmp_path):
+    pc = PC(tmp_path)
+    pc.alarm.ring("x")
+    assert pc.reset() == 0
+    assert pc.key == "" and pc.rec.state() == "none" and pc.pepper == ""
+    assert pc.c.has("revoke_sessions") and pc.alarm.on and len(pc.alerts) == 1
+    r = pc.audit.chain.verify()
+    log = pc.audit.path.read_text(encoding="utf-8")
+    assert r.ok and not r.open and "시도 · 보안 질문" in log
+    everything = log + pc.text + "".join(pc.alerts)
+    assert not any(a in everything for _, a in PAIRS)
+
+
+def test_reset_can_register_the_new_phone_right_away(tmp_path):
+    pc = PC(tmp_path)
+    pc.yes["지금 등록할까요"] = "y"
+    assert pc.reset() == 0 and pc.key not in ("", KEY) and pc.rec.state() == "ok"
+
+
+def test_one_wrong_answer_changes_nothing_and_misses_block_longer_each_time(tmp_path):
+    pc = PC(tmp_path)
+    good, q = dict(pc.answers), PAIRS[2][0]
+    pc.answers[q] = "틀린답"
+    for wait in (3600, 7200):
+        for _ in range(recovery.MAX_MISS):
+            assert pc.reset() == 1
+        assert abs(pc.rec.tries.wait() - wait) <= 1
+        pc.answers = good
+        n = len(pc.asked)
+        assert pc.reset() == 1 and len(pc.asked) == n                  # 막힌 동안에는 맞는 답도 묻지 않음
+        pc.answers = {**good, q: "틀린답"}
+        pc.t += wait
+    assert pc.key == KEY and pc.rec.state() == "ok" and len(pc.alerts) == 2 and "틀렸는지는" in pc.text
+    pc.answers = good
+    assert pc.reset() == 0
+
+
+def test_reset_refuses_when_it_should(tmp_path):
+    cases = {"locked": lambda p: p.c.engage("x"), "tty": lambda p: None, "none": lambda p: p.rec.clear(),
+             "broken": lambda p: p.rec.path.write_text("{}", encoding="utf-8")}
+    for name, change in cases.items():
+        pc = PC(tmp_path / name)
+        change(pc)
+        assert pc.reset(**({"tty": lambda: False} if name == "tty" else {})) == 1, name
+        assert pc.key == KEY and pc.asked == []
+        assert name == "tty" or "--new-app" in pc.text
+
+
+def test_a_failed_erase_keeps_the_questions(tmp_path):
+    pc = PC(tmp_path)
+    assert pc.reset(wipe=lambda: False) == 1 and pc.rec.state() == "ok" and pc.alerts == []
+
+
+def test_the_web_side_knows_nothing_about_the_questions():
+    d = ROOT / "src" / "syncnote" / "admin_server"
+    for f in ("web.py", "channel.py", "core.py", "report.py", "server.py"):
+        assert "recovery" not in (d / f).read_text(encoding="utf-8")
+
+
+# -- 평소의 admin_unlock.bat ---------------------------------------------------------
+class Server(PC):
+    """떠 있는 본체와 진짜 콘솔 통로."""
+
+    def __init__(self, tmp_path, **kw):
+        super().__init__(tmp_path, **kw)
+        self.gk = Gatekeeper(now=lambda: self.t)
+        self.core = core.Core(label="srv", gatekeeper=self.gk, alarm=self.alarm, control=self.c, audit=self.audit,
+                              device_check=lambda ip, f: checks.DeviceResult(True, ip, name="phone"),
+                              student_check=lambda i, p: (i, p) == (SID, PW))
+        self.con = console.Console(self.core.console, tmp_path)
+        self.con.start()
+
+    def fail(self, n, gate="student", ip="100.64.0.2"):
+        for _ in range(n):
+            self.gk.fail(ip, gate)
+
+    def run(self, pick="1", code=None, pw=PW):
+        def ask(q):
+            return pick if "번호(" in q else SID if "학번" in q else self.code() if code is None else code
+        return unlock.Unlocker(self.dir, "o", "r", self.dir, ask=ask, hidden=lambda q: pw, say=self.says.append,
+                               secret=lambda: self.key, pepper=lambda: "", now=lambda: self.t).run()
+
+
+@pytest.fixture
+def srv(tmp_path):
+    made = []
+
+    def make(**kw):
+        made.append(Server(tmp_path, **kw))
+        return made[-1]
+    yield make
+    for s in made:
+        s.con.close()
+
+
+def test_counters_and_waits_are_cleared_with_one_app_code(srv):
+    s = srv()
+    s.fail(MAX_FAILS)
+    s.fail(MAX_FAILS, "totp", "*")
+    s.fail(20, "pc", "100.64.0.9")
+    s.alarm.note("fail")
+    assert all(s.gk.locked(ip, g) for ip, g in (("100.64.0.2", "student"), ("*", "totp"), ("100.64.0.7", "pc")))
+    assert s.run() == 0, s.text
+    assert s.gk.limits() == [] and s.alarm.seen("fail") == 0 and s.gk.locked("100.64.0.7", "pc") == 0
+    assert "학번 · 100.64.0.2 · 5번 틀림 · 5분" in s.text or "학번 · 100.64.0.2 · 5번 틀림 · 6분" in s.text
+    assert "Windows 가 계정을" in s.text
+    assert s.audit.recent(1)[0]["event"] == "제한 초기화"
+    s.says.clear()
+    assert s.run() == 0 and "되돌릴 것도 없습니다" in s.text
+
+
+def test_without_an_app_counters_take_the_student_password_but_an_alarm_does_not(srv):
+    s = srv(key="", questions=False)
+    s.fail(2)
+    s.alarm.ring("x")
+    assert s.run(pw="no") == 1 and s.gk.limits()
+    assert s.run(pick="1,2") == 1 and s.alarm.on and s.gk.limits()
+    assert s.run() == 0 and s.alarm.on
+    assert limits.todo(limits.view(s.alarm, s.gk)) == ["alarm"]
+
+
+def test_alarm_and_blocked_devices_are_picked_separately(srv):
+    s = srv()
+    s.fail(1)
+    s.alarm.ring("x")
+    s.alarm.block("100.64.0.3", "laptop")
+    assert s.run(pick="") == 0 and s.run(pick="9") == 1 and s.run(pick="1,x") == 1
+    assert s.alarm.on and s.gk.limits()
+    assert s.run(pick="２, 3") == 0
+    assert not s.alarm.on and s.alarm.public()["blocked"] == [] and s.gk.limits()
+
+
+def test_this_window_cannot_reset_its_own_misses(srv):
+    s = srv()
+    s.fail(1)
+    for _ in range(local.MAX_TRIES):
+        assert s.run(code="000000") == 1
+    assert s.run() == 1 and "막혀 있습니다" in s.text and s.gk.limits(skip=limits.CONSOLE)
+    (s.dir / "admin_server" / "unlock_tries.json").unlink()            # 파일을 지워도 본체가 따로 셈
+    s.says.clear()
+    assert s.run() == 1 and "막혀 있습니다" in s.text
+    s.gk.reset_fails(keep=limits.CONSOLE)
+    assert s.gk.locked(*limits.CONSOLE)
+
+
+def test_the_core_checks_for_itself(srv):
+    s = srv()
+    s.fail(1)
+    talk = lambda **r: console.ask(s.dir, {"op": "maintain", **r})  # noqa: E731
+    assert not talk(what=["fails"])["ok"] and not talk(what=["rm"], code=s.code())["ok"]
+    assert not talk(what="fails", code=s.code())["ok"] and not talk(what=[["fails"]], code=s.code())["ok"]
+    s.c.engage("x")
+    assert not talk(what=["fails"], code=s.code())["ok"] and s.gk.limits()
+
+
+def test_with_the_server_off_only_the_alarm_and_blocks_remain(tmp_path):
+    pc = PC(tmp_path)
+    pc.alarm.ring("x")
+
+    def run(code):
+        return unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda q: "1" if "번호(" in q else code,
+                               say=pc.says.append, secret=lambda: KEY, pepper=lambda: "", now=lambda: pc.t).run()
+    assert run("000000") == 1 and pc.alarm.on
+    assert run(pc.code()) == 0 and not pc.alarm.on and "꺼져 있습니다" in pc.text
+
+
+def test_new_app_flag_is_only_for_a_locked_server(tmp_path):
+    says = []
+    u = unlock.Unlocker(tmp_path, "o", "r", tmp_path, ask=lambda q: pytest.fail(q), say=says.append, secret=lambda: KEY,
+                        pepper=lambda: "", talk=lambda r: pytest.fail("묻지 않음"), now=time.time)
+    assert u.run(new_app=True) == 1 and "admin_totp_reset.bat" in says[-1]
+
+
+def test_bat_takes_no_secret():
+    t = (ROOT / "scripts" / "admin_totp_reset.bat").read_bytes().decode("ascii")
+    assert '"%PY%" -m syncnote admin-totp-reset\r\n' in t and "exit /b %SN_TOTP_RC%" in t

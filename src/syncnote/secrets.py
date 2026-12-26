@@ -25,6 +25,7 @@ class Slot:
     key: str          # keyring username
     env: str          # 대체 환경변수 이름
     label: str        # 사용자에게 보여줄 설명
+    managed: str = ""  # 비어 있지 않으면 secrets set/delete 로 바꿀 수 없음. 대신 쓸 스크립트
 
 
 SLOTS: dict[str, Slot] = {
@@ -39,7 +40,10 @@ SLOTS: dict[str, Slot] = {
     "remote_ops": Slot("remote_ops_secret", "SYNCNOTE_REMOTE_OPS_SECRET",
                        "원격 작업 서명 검증용 공유 비밀(HMAC)"),
     # 직접 적지 말고 python -m syncnote admin-totp 로 등록(앱에 들어갔는지 확인한 뒤 저장)
-    "admin_totp": Slot("admin_totp_secret", "SYNCNOTE_ADMIN_TOTP", "관리 서버 인증 앱(TOTP) 비밀값"),
+    "admin_totp": Slot("admin_totp_secret", "SYNCNOTE_ADMIN_TOTP", "관리 서버 인증 앱(TOTP) 비밀값",
+                       managed="scripts\\doctor.bat(등록) · scripts\\admin_totp_reset.bat(지우기)"),
+    "admin_recovery": Slot("admin_recovery_pepper", "SYNCNOTE_ADMIN_RECOVERY", "관리 서버 보안 질문 잠금값",
+                           managed="scripts\\doctor.bat(정하기) · scripts\\admin_totp_reset.bat(지우기)"),
 }
 
 
@@ -98,11 +102,27 @@ def put(slot_name: str, value: str) -> None:
     _keyring().set_password(SERVICE, SLOTS[slot_name].key, value)
 
 
+def remove(slot_name: str) -> None:
+    """프로그램이 만든 비밀값을 지웁니다. 없어도 조용히 넘어갑니다(지워졌는지는 부른 쪽이 get 으로 확인)."""
+    try:
+        _keyring().delete_password(SERVICE, SLOTS[slot_name].key)
+    except SecretsError:
+        raise
+    except Exception:  # noqa: BLE001 — keyring 백엔드마다 '없음' 예외가 다름
+        pass
+
+
+def _not_managed(slot: Slot) -> None:
+    if slot.managed:                       # 확인 없이 바꾸거나 지우면 인증 앱·보안 질문이 뜻이 없어짐
+        raise SecretsError(f"{slot.label} 은(는) 여기서 바꿀 수 없습니다. 쓸 스크립트: {slot.managed}")
+
+
 def set_interactive(slot_name: str) -> None:
     """콘솔에서 비밀값을 입력받아 OS 저장소에 넣습니다. 화면에 찍히지 않습니다."""
     slot = SLOTS.get(slot_name)
     if slot is None:
         raise SecretsError(f"알 수 없는 항목: {slot_name}. 가능: {', '.join(SLOTS)}")
+    _not_managed(slot)
 
     value = getpass.getpass(f"{slot.label} 입력 (입력 내용은 보이지 않습니다): ")
     if not value:
@@ -115,6 +135,7 @@ def delete(slot_name: str) -> None:
     slot = SLOTS.get(slot_name)
     if slot is None:
         raise SecretsError(f"알 수 없는 항목: {slot_name}")
+    _not_managed(slot)
     try:
         _keyring().delete_password(SERVICE, slot.key)
         print(f"삭제 완료: {slot_name}")

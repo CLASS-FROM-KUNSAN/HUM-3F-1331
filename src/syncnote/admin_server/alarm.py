@@ -129,6 +129,16 @@ class Alarm:
             q.append(t)
             return len(q) == q.maxlen and t - q[0] < FAIL_WINDOW
 
+    def seen(self, kind: str) -> int:
+        """경보까지 센 횟수(지금 창 안의 것만)."""
+        with self._lock:
+            return sum(self.now() - x < FAIL_WINDOW for x in self._seen[kind])
+
+    def forget(self) -> None:
+        with self._lock:
+            for q in self._seen.values():
+                q.clear()
+
     # -- 인증 앱 코드 -------------------------------------------------------------
     def verify(self, code: str) -> bool:
         """맞으면 그 코드를 써 버림(같은 코드 두 번 안 됨)."""

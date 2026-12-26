@@ -1,12 +1,18 @@
 @echo off
 REM =====================================================================
-REM  Release the admin server lockdown. Only from this PC, by a person.
-REM  All four must match: student id, password, GitHub owner token
-REM  (revoked right after the check) and the authenticator app code.
+REM  Admin server, on this PC only, by a person. Two jobs:
+REM  * Locked down: release it. All four must match: student id, password,
+REM    GitHub owner token (revoked right after the check) and the
+REM    authenticator app code.
+REM  * Not locked: clear wrong-password counters and waits, an alarm, or
+REM    blocked devices. Needs one app code (counters only: student id and
+REM    password if no app is registered).
 REM  Run it from the Windows account that runs the admin server.
 REM  Nothing secret goes on the command line (it would stay in history).
-REM    admin_unlock.bat --new-app    lost phone: register a new app after
-REM                                  the other three have matched
+REM    admin_unlock.bat --new-app    locked down AND lost phone: register a
+REM                                  new app after the other three and the
+REM                                  security questions have matched
+REM  Lost phone but not locked: admin_totp_reset.bat
 REM =====================================================================
 call "%~dp0_common.bat"
 "%PY%" -m syncnote admin-unlock %*

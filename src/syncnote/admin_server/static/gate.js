@@ -52,7 +52,7 @@ function wire(id,path,mismatch,read){
     const tick=()=>{const k=Math.ceil((end-Date.now())/1000);
       if(k<=0){clearInterval(timers[id]);go.disabled=false;go.textContent=label;say("");mark(false);return}
       const m=Math.floor(k/60),x=String(k%60).padStart(2,"0");
-      say(`여러 번 틀려 잠겼습니다. ${m}:${x} 뒤에 다시 시도하세요.`)};
+      say(`여러 번 틀려 잠겼습니다. ${m}:${x} 뒤에 다시 시도하거나, 서버 PC에서 scripts\\admin_unlock.bat을 실행해 푸세요.`)};
     tick(); timers[id]=setInterval(tick,1000); err.setAttribute("aria-live","off");
   }
   f.addEventListener("submit",async e=>{
