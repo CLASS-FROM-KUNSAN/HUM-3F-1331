@@ -21,6 +21,7 @@
                         config.toml 의 [update])
       RemoteOps       - 로그온 12분 뒤부터 주기적으로, 소유자가 GitHub 로 올린 서명된 git 작업 계획을
                         받아 실행(서명 비밀이 없으면 아무것도 안 함, config.toml 의 [remote_ops])
+      AdminServer     - 로그온 시 시작해(15분마다 다시 확인) Tailscale 망 안에 관리 서버를 엶(3중 게이트)
       RecordGuard     - 로그온 시 시작해(15분마다 다시 확인) 녹화 중이 아닐 때 녹화 파일을
                         확인하고 못 올린 것을 올림 (config.toml 의 [recording.guard])
       TranscribeQueue - 밤마다 밀린 전사 처리
@@ -119,7 +120,7 @@ trap {
 }
 
 function Remove-All {
-    foreach ($name in @("EclassSync","RecordSchedule","RecordWatch","RecordGuard","TranscribeQueue","HomeBackup","HomePrune","TerminalAudio","StreamSchedule","AutoUpdate","RemoteOps")) {
+    foreach ($name in @("EclassSync","RecordSchedule","RecordWatch","RecordGuard","TranscribeQueue","HomeBackup","HomePrune","TerminalAudio","StreamSchedule","AutoUpdate","RemoteOps","AdminServer")) {
         if (Get-ScheduledTask -TaskPath "$Folder\" -TaskName $name -ErrorAction SilentlyContinue) {
             Unregister-ScheduledTask -TaskPath "$Folder\" -TaskName $name -Confirm:$false -ErrorAction Stop
             Write-Host "  삭제: $Folder\$name"
@@ -239,6 +240,15 @@ $RegisterAll = {
             -RepetitionInterval (New-TimeSpan -Minutes 15)).Repetition
     Register-One "RecordGuard" (New-HiddenAction "record_guard.bat" @()) $t `
         "녹화 중이 아닐 때 녹화 파일을 확인하고(꺼진 녹화 합치기·망가진 파일 다시 만들기) 못 올린 것을 올립니다."
+
+    # --- 상시 관리 서버(Tailscale 망 안, docs/ADMIN_SERVER.md) ---
+    # RecordGuard 와 같은 방식: 로그온 때 띄우고 15분마다 다시(이미 돌면 IgnoreNew). 꺼져 있으면 바로 끝남.
+    $t = New-ScheduledTaskTrigger -AtLogOn -User $User -ErrorAction Stop
+    $t.Delay = "PT3M"
+    $t.Repetition = (New-ScheduledTaskTrigger -Once -At (Get-Date) `
+            -RepetitionInterval (New-TimeSpan -Minutes 15)).Repetition
+    Register-One "AdminServer" (New-HiddenAction "admin_server.bat" @()) $t `
+        "Tailscale 망 안에 관리 서버를 엽니다(이 기기 · 학번 · Windows 계정 3중 게이트)."
 
     # --- 레포 자동 업데이트 ---
     # 로그온 10분 뒤부터 1분마다 git pull origin main. 녹화 중에도 받고, 녹화를 깨뜨리는

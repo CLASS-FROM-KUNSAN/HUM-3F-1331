@@ -1826,6 +1826,16 @@ def _guard_hooks(cfg, layout: Layout, *, dry_run: bool = False):
         record=record, upload=upload, remote=remote, forget=forget)
 
 
+def cmd_admin_server(args) -> int:
+    """상시 관리 서버(Tailscale 망 안, 3중 게이트). 꺼져 있으면 바로 0."""
+    from .admin_server import server
+
+    if args.new_key:
+        return server.print_new_key()
+    cfg, _layout = _load(args)
+    return server.run(cfg, publish_only=args.publish_only, dry_run=args.dry_run)
+
+
 def cmd_record_guard(args) -> int:
     """녹화 지킴이: 녹화 중이 아닐 때 몇 분마다 녹화 파일을 확인하고 못 올린 것을 올립니다."""
     from .recorder import guard as G
@@ -3191,6 +3201,12 @@ def build_parser() -> argparse.ArgumentParser:
         dest="sub", required=True)
     tt.add_parser("edit", help="PySide6 편집기로 [[recording.timetable]] 편집").set_defaults(
         func=cmd_timetable_edit)
+
+    p = sub.add_parser("admin-server", help="상시 관리 서버(Tailscale 망 안, 3중 게이트)")
+    p.add_argument("--publish-only", action="store_true", help="접속 링크만 저장소 설명란에 올리고 끝냄")
+    p.add_argument("--dry-run", action="store_true", help="--publish-only 와 함께: 바뀔 설명란만 보여 줌")
+    p.add_argument("--new-key", action="store_true", help="위험한 작업의 승인 키를 새로 만들어 한 번 보여 줌")
+    p.set_defaults(func=cmd_admin_server, lenient_config=True)   # 설정이 틀려도 관리 서버는 뜸
 
     p = rec.add_parser("guard", help="녹화 지킴이: 녹화 중이 아닐 때 녹화 파일을 확인하고 못 올린 것을 올림")
     p.add_argument("--once", action="store_true", help="한 번만 확인하고 끝냄")

@@ -541,6 +541,15 @@ DEFAULTS: dict[str, Any] = {
         "upload": "sealed_only",         # off | sealed_only
         "pause_hotkey": "Ctrl+Alt+P",
     },
+    # 상시 관리 서버(Tailscale 망 안, 3중 게이트). python -m syncnote admin-server — docs/ADMIN_SERVER.md
+    "admin_server": {
+        "enabled": True,
+        "port": 8765,
+        "https": False,                  # true 면 tailscale cert 로 https://<기기>.<tailnet>.ts.net:<포트>
+        "allowed_devices": [],           # 비우면 같은 tailnet 의 모든 기기. 적으면 그 기기 이름만
+        "session_idle_minutes": 30,
+        "publish_link": True,            # 접속 링크를 github.owner/repo 저장소 설명란에 올림
+    },
     # Alfred 카메라 독립 채널(강의 녹화와 분리). python -m syncnote.alfred
     "alfred": {
         "enabled": False,
