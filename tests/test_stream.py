@@ -333,7 +333,12 @@ def test_defaults_are_valid_and_map_into_settings():
 
 
 @pytest.mark.parametrize("override,needle", [
-    ({"require_token": False}, "토큰이 필수"),                      # 기본 funnel 은 토큰 필수
+    ({"auth": "token", "require_token": False}, "토큰이 필수"),      # funnel 은 로그인이나 토큰 필수
+    ({"auth": "none"}, "auth"),
+    ({"path": "/screen"}, "/screen"),
+    ({"screen": {"enabled": True}, "auth": "token"}, "로그인한 사람만"),
+    ({"screen": {"fps": 0}}, "screen.fps"),
+    ({"screen": {"quality": True}}, "screen.quality"),
     ({"server": "icecast"}, "builtin"),
     ({"tailscale": {"mode": "funnel", "https_port": 9000}}, "8443"),
     ({"path": "live"}, "'/'"),
@@ -349,17 +354,18 @@ def test_bad_stream_settings_are_rejected(override, needle):
 
 
 def test_funnel_without_token_is_refused_at_runtime_too():
-    live.check(live.StreamSettings(ts_mode="funnel"))                  # 토큰 있음 → 됨
+    live.check(live.StreamSettings(ts_mode="funnel"))                  # 로그인 → 됨
+    live.check(live.StreamSettings(ts_mode="funnel", auth="token"))    # 토큰 있음 → 됨
     with pytest.raises(live.StreamError, match="require_token"):
-        live.check(live.StreamSettings(ts_mode="funnel", require_token=False))
+        live.check(live.StreamSettings(ts_mode="funnel", auth="token", require_token=False))
     with pytest.raises(live.StreamError, match="Icecast"):
         live.check(live.StreamSettings(ts_mode="funnel", server="icecast"))
 
 
 def test_tailnet_only_modes_may_still_go_without_token():
-    for override in ({"tailscale": {"mode": "serve"}, "require_token": False},
+    for override in ({"tailscale": {"mode": "serve"}, "auth": "token", "require_token": False},
                      {"tailscale": {"mode": "direct"}, "server": "icecast"},
-                     {"tailscale": {"enabled": False}, "require_token": False}):
+                     {"tailscale": {"enabled": False}, "auth": "token", "require_token": False}):
         cfg = _cfg({"stream": override})
         assert not [e for e in cfgmod.problems(cfg) if "stream" in e]
         live.check(live.settings_from(cfg))

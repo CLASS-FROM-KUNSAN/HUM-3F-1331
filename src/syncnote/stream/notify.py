@@ -8,8 +8,12 @@
   같은 링크가 이미 열린 이슈에 -> dedupe = true 면 다시 만들지 않음 (token 을 고정했을 때)
   송출 종료                  -> comment_on_stop 댓글, close_on_stop 닫기
 
-**링크에는 접속 토큰이 들어갑니다.** 기본(funnel)에서는 이슈를 읽을 수 있는
-사람이면 Tailscale 없이도 들을 수 있다는 뜻입니다. 그래서 기본으로 private
+**로그인 방식(auth = "login", 기본)** 의 링크에는 비밀이 없습니다. 이슈를 읽은 사람도
+학번·비밀번호 없이는 못 듣습니다. 그래서 public 저장소에도 올립니다. 대신 tailnet 이름
+(대개 이메일 주소)과 PC 이름은 적지 않습니다.
+
+**토큰 방식(auth = "token")** 의 링크에는 접속 토큰이 들어갑니다. funnel 에서는 이슈를
+읽을 수 있는 사람이면 Tailscale 없이도 들을 수 있다는 뜻입니다. 그래서 기본으로 private
 저장소에만 올리고(require_private_repo), include_token = false 면 토큰을
 빼고 올립니다(그러면 토큰은 따로 전해야 합니다).
 """
@@ -49,6 +53,23 @@ DEFAULT_BODY = """\
 """
 
 
+LOGIN_BODY = """\
+## 실시간 중계
+
+| 항목 | 값 |
+|---|---|
+| 주소 | {link} |
+| 내용 | {source} · {codec} {bitrate}kbps |
+| 시작 | {started} |
+| 끝 | {until} |
+| 생성 이유 | {reason} |
+
+{access_note}
+> 이 이슈는 `syncnote stream start` 가 자동으로 만들었습니다.
+"""
+HIDDEN = "(적지 않음)"
+
+
 @dataclass
 class IssueSettings:
     enabled: bool = True
@@ -84,6 +105,7 @@ class LinkInfo:
     bitrate: int = 0
     started: str = ""
     token: str = ""
+    login: bool = False      # 링크만으로는 못 들음(학번·비밀번호 필요)
     until: str = ""          # 시간표가 정한 끝 시각 (HH:MM). 없으면 ""
 
 
@@ -97,8 +119,13 @@ def _shown(url: str, s: IssueSettings) -> str:
     return url if s.include_token else redact(url)
 
 
-def access_note(mode: str) -> str:
+def access_note(mode: str, login: bool = False) -> str:
     """듣는 사람이 무엇이 있어야 열리는지 — 노출 방식에 따라."""
+    if login:
+        where = ("- **Tailscale 앱이 없어도** 브라우저에서 열립니다.\n" if mode == "funnel" else
+                 "- 같은 **Tailscale 망(tailnet)** 에 들어와 있는 기기에서만 열립니다.\n")
+        return where + ("- 송출하는 PC 에 저장된 **학번·비밀번호로 로그인**해야 들립니다. 이 주소만으로는 들을 수 없습니다.\n"
+                        "- 다른 사람은 자기 학교 비밀번호를 넣지 마세요. 맞지 않으며, 넣을 이유도 없습니다.\n")
     if mode == "funnel":
         return ("- **Tailscale 앱이 없어도** 링크만 있으면 브라우저·VLC·휴대폰에서 열립니다.\n"
                 "- 링크의 토큰이 열쇠입니다. 토큰이 틀리거나 없으면 열리지 않습니다.\n")
@@ -122,10 +149,10 @@ def render(template: str, info: LinkInfo, s: IssueSettings, reason: str) -> str:
     else:
         token_note = ""
     values = {
-        "access_note": access_note(info.mode),
+        "access_note": access_note(info.mode, info.login),
         "link": _shown(info.link, s), "player": _shown(info.player, s),
-        "host": info.host, "tailnet": info.tailnet, "mode": info.mode, "label": info.label,
-        "machine": info.machine, "source": info.source, "codec": info.codec,
+        "host": info.host, "tailnet": HIDDEN if info.login else info.tailnet, "mode": info.mode, "label": info.label,
+        "machine": HIDDEN if info.login else info.machine, "source": info.source, "codec": info.codec,
         "bitrate": str(info.bitrate), "started": info.started, "reason": reason,
         "until": info.until or "직접 멈출 때까지",
         "token_note": token_note,
@@ -142,11 +169,12 @@ class IssueNotifier:
     """GitHub REST 로 이슈를 열고 닫습니다. HTTP 는 release.ReleaseUploader 를 빌립니다."""
 
     def __init__(self, settings: IssueSettings, *, client=None, store=None,
-                 dry_run: bool = False) -> None:
+                 dry_run: bool = False, login: bool = False) -> None:
         self.s = settings
         self.client = client      # ReleaseUploader (owner/repo/_request)
         self.store = store        # state.Store (열린 이슈 기억)
         self.dry_run = dry_run
+        self.login = login        # 링크에 비밀이 없음 → public 저장소에도 올릴 수 있음
         self.current: int | None = None
         self.current_link: str = ""
         self._repo_ok: bool | None = None
@@ -165,7 +193,7 @@ class IssueNotifier:
     def repo_allowed(self) -> bool:
         if self._repo_ok is not None:
             return self._repo_ok
-        if self.dry_run or not self.s.require_private_repo:
+        if self.dry_run or not (self.login or self.s.require_private_repo):
             self._repo_ok = True
             return True
         info = self._req("GET", self._base) or {}
@@ -173,9 +201,9 @@ class IssueNotifier:
             log.error("이슈를 올릴 저장소 %s/%s 에 닿지 못했습니다(없거나 토큰 권한 부족).",
                       self.client.owner, self.client.repo)
             self._repo_ok = False
-        elif not info.get("private", False):
-            log.error("%s 는 public 저장소입니다. 송출 링크를 올리지 않습니다 "
-                      "(require_private_repo = false 로 바꾸면 올립니다).", info.get("full_name"))
+        elif not info.get("private", False) and not self.login:
+            log.error("%s 는 public 저장소입니다. 토큰이 든 링크를 올리지 않습니다 "
+                      "([stream] auth = \"login\" 이면 올립니다).", info.get("full_name"))
             self._repo_ok = False
         elif not info.get("has_issues", True):
             log.error("%s 는 이슈가 꺼져 있습니다(Settings > Features > Issues).", info.get("full_name"))
@@ -224,7 +252,7 @@ class IssueNotifier:
     # -- 동작 ---------------------------------------------------------
     def _create(self, info: LinkInfo, reason: str) -> int | None:
         title = render(self.s.title or DEFAULT_TITLE, info, self.s, reason)
-        body = render(self.s.body or DEFAULT_BODY, info, self.s, reason)
+        body = render(self.s.body or (LOGIN_BODY if info.login else DEFAULT_BODY), info, self.s, reason)
         if self.s.mentions:
             body = " ".join(self.s.mentions) + "\n\n" + body
         payload: dict[str, Any] = {"title": title, "body": body}
@@ -280,7 +308,7 @@ class IssueNotifier:
                     return previous
                 if self.s.on_change == "comment":
                     self._comment(previous, render(
-                        "링크가 바뀌었습니다 ({reason}).\n\n- 듣기: {link}\n- 재생 페이지: {player}",
+                        "링크가 바뀌었습니다 ({reason}).\n\n- 듣기: {link}" + ("" if info.login else "\n- 재생 페이지: {player}"),
                         info, self.s, "기기 주소 변경"))
                     self.current_link = info.link
                     self._remember(info.link, previous)

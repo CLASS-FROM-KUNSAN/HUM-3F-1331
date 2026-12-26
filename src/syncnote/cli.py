@@ -2808,7 +2808,7 @@ def cmd_audio_tools(args) -> int:
 _STREAM_FLAGS = {
     "server": "server", "source": "source", "device": "device", "codec": "codec",
     "bitrate": "bitrate_kbps", "port": "port", "minutes": "max_duration_minutes",
-    "idle_stop": "idle_stop_minutes", "mode": "ts_mode",
+    "idle_stop": "idle_stop_minutes", "mode": "ts_mode", "auth": "auth",
 }
 
 
@@ -2825,6 +2825,8 @@ def _stream_settings(cfg, args):
         # max_duration_minutes(기본: 롤백 순환)와 달리 멈춥니다. 시간표 수업
         # 중이면 그래도 시간표가 우선입니다.
         s.on_max_duration = "stop"
+    if getattr(args, "screen", None) is not None:
+        s.screen.enabled = args.screen
     if getattr(args, "no_tailscale", False):
         s.ts_enabled = False
     if getattr(args, "no_issue", False):
@@ -2849,7 +2851,7 @@ def _stream_notifier(cfg, layout, s, *, dry_run: bool):
         log.warning("송출 링크를 이슈로 올리지 않습니다: %s ([stream.issue] owner/repo)", exc)
         return None
     return notify.IssueNotifier(s.issue, client=client, store=_store(layout, "stream"),
-                                dry_run=dry_run)
+                                dry_run=dry_run, login=s.login)
 
 
 def cmd_stream_start(args) -> int:
@@ -2911,7 +2913,7 @@ def cmd_stream_schedule(args) -> int:
 
 
 def cmd_stream_link(args) -> int:
-    from .stream import live, tailnet
+    from .stream import gate, live, tailnet
 
     cfg, layout = _load(args)
     s = _stream_settings(cfg, args)
@@ -2932,14 +2934,19 @@ def cmd_stream_link(args) -> int:
     print(f"  이 기기    : {node.dns_name or '(MagicDNS 없음)'}  {node.ipv4}")
     print(f"  tailnet    : {node.tailnet}")
     print(f"  노출 방식  : {s.ts_mode}" + (
-        "  (Tailscale 앱 없이 토큰 링크로)" if s.ts_mode == "funnel" else "  (tailnet 전용)"))
+        "  (Tailscale 앱 없이도 열림)" if s.ts_mode == "funnel" else "  (tailnet 전용)"))
+    if s.login:
+        saved = gate.ready()
+        ok = ok and saved
+        print(f"  확인       : {'[O] 이 PC 에 저장된 학번·비밀번호로 로그인' if saved else '[X] ' + gate.NOT_READY}")
+    print(f"  화면       : {f'켜짐 ({s.screen.fps}fps, 보는 사람이 있을 때만)' if s.screen.enabled else '꺼짐 ([stream.screen] enabled 또는 --screen)'}")
     try:
         live.check(s)
         port = s.ic_port if s.server == "icecast" else s.port
-        path = s.ic_mount if s.server == "icecast" else s.path
+        path = s.ic_mount if s.server == "icecast" else "/" if s.login else s.path
         link = tailnet.build_link(node, mode=s.ts_mode, port=port, https_port=s.ts_https_port,
                                   path=path, use_magicdns=s.ts_use_magicdns)
-        if s.require_token and s.server != "icecast":
+        if s.require_token and s.server != "icecast" and not s.login:
             link += "?t=<고정 토큰>" if s.token else "?t=<송출마다 새 토큰>"
         print(f"  링크       : {link}")
         if s.ts_mode != "direct":
@@ -2952,8 +2959,8 @@ def cmd_stream_link(args) -> int:
         ok = False
     iss = s.issue
     if iss.enabled:
-        print(f"  이슈       : {iss.owner}/{iss.repo}  labels={iss.labels}  on_change={iss.on_change}"
-              f"  토큰 {'포함' if iss.include_token else '가림'}")
+        print(f"  이슈       : {iss.owner}/{iss.repo}  labels={iss.labels}  on_change={iss.on_change}  "
+              + ("public 저장소도 됨" if s.login else f"토큰 {'포함' if iss.include_token else '가림'}"))
     else:
         print("  이슈       : 올리지 않음")
     return 0 if ok else 1
@@ -3382,7 +3389,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     # --- stream (실시간 송출) ---
     st = sub.add_parser(
-        "stream", help="실시간 오디오 송출 (Tailscale 망, 링크를 GitHub 이슈로)"
+        "stream", help="실시간 소리·화면 송출 (Tailscale, 링크를 GitHub 이슈로)"
     ).add_subparsers(dest="sub", required=True)
 
     def _stream_opts(p):
@@ -3393,7 +3400,10 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("--bitrate", type=int, help="kbps")
         p.add_argument("--port", type=int, help="내장 서버 포트")
         p.add_argument("--mode", choices=["direct", "serve", "funnel"],
-                       help="Tailscale 노출 방식 (기본 funnel: 앱 없는 사람도 토큰 링크로)")
+                       help="Tailscale 노출 방식 (기본 funnel: 앱이 없어도 열림)")
+        p.add_argument("--auth", choices=["login", "token"], help="학번·비밀번호 로그인(기본) 또는 링크의 토큰")
+        p.add_argument("--screen", action=argparse.BooleanOptionalAction, default=None,
+                       help="화면도 중계 (녹화와 따로, 로그인한 사람만)")
         p.add_argument("--no-tailscale", action="store_true", help="127.0.0.1 에서만 (이슈 없음)")
         p.add_argument("--no-issue", action="store_true", help="이슈를 올리지 않음")
 

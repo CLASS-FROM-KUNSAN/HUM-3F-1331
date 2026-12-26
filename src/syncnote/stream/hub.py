@@ -9,9 +9,15 @@ mp3 / aac(ADTS) 는 프레임마다 동기 신호가 있어서, 청취자가 중
 두고, 큐가 가득 차면(=client_buffer_kb 만큼 밀리면) 그 청취자만
 끊습니다. 송출은 계속됩니다.
 
-  GET /live?t=<토큰>     오디오 스트림
-  GET /?t=<토큰>         간단한 재생 페이지 (player_page = true 일 때)
-  GET /status?t=<토큰>   JSON 상태
+로그인 방식(auth = "login", 기본): 학번·비밀번호로 들어온 사람만. 주소에는 아무 비밀도 없습니다.
+
+  GET  /                 로그인 화면 또는 재생 페이지
+  POST /login /logout    들어가기 · 나가기(gate.py)
+  GET  /live             오디오 스트림
+  GET  /screen           화면(screen.py, 켰을 때만)
+  GET  /status           JSON 상태
+
+토큰 방식(auth = "token"): /live · / · /status 에 ?t=<토큰>. 화면은 볼 수 없습니다.
 """
 
 from __future__ import annotations
@@ -27,11 +33,15 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlsplit
 
 from ..logging_setup import get as get_logger
+from . import pages
+from .gate import SESSION_SEC
 
 log = get_logger("stream.hub")
 
 CONTENT_TYPES = {"mp3": "audio/mpeg", "aac": "audio/aac"}
 CHUNK = 4096
+COOKIE = "syncnote_stream"
+MAX_BODY = 4096
 
 
 @dataclass
@@ -132,13 +142,19 @@ audio{{width:100%}}</style></head>
 
 
 def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token: str,
-                player_page: bool = True, title: str = "실시간 송출") -> ThreadingHTTPServer:
+                player_page: bool = True, title: str = "실시간 송출", gate=None, screen=None,
+                https: bool = False, proxied: bool = False) -> ThreadingHTTPServer:
+    """gate 가 있으면 로그인 방식(token 은 안 봄). https = 접속하는 쪽이 HTTPS(serve/funnel).
+    proxied = 앞에 tailscale 이 있어 X-Forwarded-For 를 믿어도 됨."""
     stream_path = "/" + path.lstrip("/")
     ctype = CONTENT_TYPES[codec]
+    # __Host- : 같은 이름의 다른 주소가 이 쿠키를 심거나 바꾸지 못함(HTTPS 에서만 쓸 수 있는 이름)
+    cookie = "__Host-" + COOKIE if https else COOKIE
 
     class Handler(BaseHTTPRequestHandler):
         server_version = "syncnote-stream"
         sys_version = ""
+        timeout = 30                      # 보내다 만 요청·받지 않는 접속이 스레드를 계속 잡지 못하게
 
         def log_message(self, fmt, *args):  # noqa: A003 - http.server 의 이름
             log.debug("%s %s", self.address_string(), fmt % args)
@@ -151,8 +167,130 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
             self.end_headers()
             self.wfile.write(body)
 
+        # -- 로그인 방식 --------------------------------------------------
+        def _who(self) -> str:
+            """접속한 주소. tailscale serve/funnel 은 X-Forwarded-For 를 스스로 채움."""
+            peer = self.client_address[0]
+            if proxied and peer in ("127.0.0.1", "::1"):
+                return (self.headers.get("X-Forwarded-For") or peer).split(",")[-1].strip()[:64]
+            return peer
+
+        def _ticket(self) -> str:
+            for part in (self.headers.get("Cookie") or "").split(";"):
+                k, _, v = part.strip().partition("=")
+                if k == cookie:
+                    return v
+            return ""
+
+        def _html(self, body: bytes, code: int = 200) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Security-Policy", pages.CSP)
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "DENY")
+            self.send_header("Referrer-Policy", "no-referrer")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _home(self, ticket: str | None = None, *, age: int = 0) -> None:
+            self.send_response(303)
+            if ticket is not None:
+                self.send_header("Set-Cookie", f"{cookie}={ticket}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}"
+                                 + ("; Secure" if https else ""))
+            self.send_header("Location", "/")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+        def _same_site(self) -> bool:
+            """다른 사이트가 대신 보낸 요청인지."""
+            site = self.headers.get("Sec-Fetch-Site")
+            if site:
+                return site in ("same-origin", "none")
+            origin = self.headers.get("Origin")
+            return not origin or urlsplit(origin).netloc in (self.headers.get("Host"), self.headers.get("X-Forwarded-Host"))
+
+        def do_POST(self):  # noqa: N802 - http.server 의 이름
+            size = self.headers.get("Content-Length") or ""
+            if gate is None or self.path not in ("/login", "/logout"):
+                self._deny(404, "없는 경로입니다.")
+            elif not size.isdecimal() or int(size) > MAX_BODY:
+                self._deny(413, "요청이 너무 큽니다.")
+            elif not self._same_site():
+                self._deny(403, "다른 사이트에서 보낸 요청입니다.")
+            else:
+                form = parse_qs(self.rfile.read(int(size)).decode("utf-8", "replace"), keep_blank_values=True)
+                if self.path == "/logout":
+                    gate.logout(self._ticket())
+                    self._home("")
+                    return
+                ticket, why = gate.login(self._who(), form.get("sid", [""])[0], form.get("pw", [""])[0])
+                if ticket:
+                    self._home(ticket, age=SESSION_SEC)
+                else:
+                    self._html(pages.login(title, why), 401)
+
+        def _gated(self, path: str) -> None:
+            inside = gate.ok(self._ticket())
+            if path == "/":
+                self._html(pages.watch(title, stream_path, screen=screen is not None) if inside else pages.login(title))
+            elif path not in (stream_path, "/status", "/screen"):
+                self._deny(404, "없는 경로입니다.")
+            elif not inside:
+                self._deny(401, "로그인이 필요합니다. 이 주소의 첫 화면에서 들어가세요.")
+            elif path == stream_path:
+                self._stream()
+            elif path == "/screen":
+                self._screen()
+            else:
+                self._status()
+
+        def _status(self) -> None:
+            info = {"listeners": hub.count, "bytes": hub.bytes_in, "codec": codec}
+            if screen is not None:
+                info |= {"viewers": screen.viewers, "screen_error": bool(screen.error)}
+            body = json.dumps(info).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(body)
+
+        def _screen(self) -> None:
+            if screen is None:
+                self._deny(404, "화면 중계가 꺼져 있습니다([stream.screen] enabled).")
+                return
+            if not screen.join():
+                self._deny(503, "보는 사람이 가득 찼거나 송출이 끝났습니다.")
+                return
+            log.info("화면 보기 시작: %s (현재 %d명)", self._who(), screen.viewers)
+            ticket, seen = self._ticket(), 0
+            try:
+                self.send_response(200)
+                self.send_header("Content-Type", "multipart/x-mixed-replace; boundary=frame")
+                self.send_header("Cache-Control", "no-cache, no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(b"--frame\r\n")
+                while gate.ok(ticket) and (got := screen.next(seen)) is not None:
+                    seen, frame = got
+                    if frame:                      # 경계를 바로 뒤에 붙여야 크롬이 이 그림을 곧바로 그림
+                        self.wfile.write(b"Content-Type: image/jpeg\r\nContent-Length: %d\r\n\r\n" % len(frame)
+                                         + frame + b"\r\n--frame\r\n")
+            except OSError:                        # 끊김 · 30초 동안 받지 않음
+                pass
+            finally:
+                screen.leave()
+                log.info("화면 보기 끝: %s (현재 %d명)", self._who(), screen.viewers)
+
         def do_GET(self):  # noqa: N802 - http.server 의 이름
             url = urlsplit(self.path)
+            if gate is not None:
+                self._gated(url.path)
+                return
             given = (parse_qs(url.query).get("t") or [""])[0]
             if not check_token(token, given):
                 self._deny(403, "토큰이 맞지 않습니다.")
@@ -160,13 +298,7 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
             if url.path == stream_path:
                 self._stream()
             elif url.path == "/status":
-                body = json.dumps({"listeners": hub.count, "bytes": hub.bytes_in,
-                                   "codec": codec}).encode()
-                self.send_response(200)
-                self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
-                self.wfile.write(body)
+                self._status()
             elif url.path == "/" and player_page:
                 body = player_html(title, stream_path, given).encode("utf-8")
                 self.send_response(200)
@@ -178,9 +310,8 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self._deny(404, "없는 경로입니다.")
 
         def _stream(self) -> None:
-            # X-Forwarded-For: tailscale serve 를 거치면 접속자가 127.0.0.1 로 보입니다.
-            who = self.headers.get("X-Forwarded-For") or self.client_address[0]
-            who = f"{who} {self.headers.get('Tailscale-User-Login', '')}".strip()
+            who = f"{self._who()} {self.headers.get('Tailscale-User-Login', '')}".strip()
+            ticket = self._ticket()
             lst = hub.join(who)
             if lst is None:
                 self._deny(503, "청취자 수가 가득 찼거나 송출이 끝났습니다.")
@@ -193,14 +324,19 @@ def make_server(hub: Hub, *, host: str, port: int, path: str, codec: str, token:
                 self.end_headers()
                 while True:
                     chunk = lst.q.get()
-                    if chunk is None:
-                        break
+                    if chunk is None or (gate is not None and not gate.ok(ticket)):
+                        break                      # 송출 끝 · 나가기를 누름 · 기한 지남
                     self.wfile.write(chunk)
-            except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            except OSError:                        # 끊김 · 30초 동안 받지 않음
                 pass
             finally:
                 hub.leave(lst)
 
-    server = ThreadingHTTPServer((host, int(port)), Handler)
+    class Server(ThreadingHTTPServer):
+        def handle_error(self, request, client_address):
+            """끊긴 접속의 긴 오류 자취를 화면에 쏟지 않게."""
+            log.debug("요청 처리 중 끊김: %s", client_address, exc_info=True)
+
+    server = Server((host, int(port)), Handler)
     server.daemon_threads = True
     return server

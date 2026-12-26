@@ -101,7 +101,7 @@ cp949 창과 UTF-8 창 **모두에서** 이전 줄의 한글 조각이 명령으
 | `doctor.bat` | 환경 점검. 맨 처음 Windows 판 안내(`_os_check.bat`) — **절대 멈추지 않음**, 오래된 빌드는 호환 경로로 설치. doctor 는 Windows 판·빌드를 보고하고, 이슈에 붙일 인벤토리가 없거나 하루 지났으면 뒤에서 모음. |
 | `devices.bat` | 오디오 장치 목록(이름을 config.toml 에 적음). |
 | `record_now.bat` | 지금 바로 녹화. 창을 닫거나 Ctrl+C 면 안전하게 마무리. |
-| `stream_now.bat` | 실시간 오디오 송출(Tailscale). Ctrl+C 면 멈추고 serve 를 끄고 이슈를 닫음. Tailscale 이 없으면 먼저 복구 설치(`_ts_step.bat`). |
+| `stream_now.bat` | 실시간 소리 송출(Tailscale, 학번·비밀번호 로그인). `--screen` 이면 화면도. Ctrl+C 면 멈추고 serve 를 끄고 이슈를 닫음. Tailscale 이 없으면 먼저 복구 설치(`_ts_step.bat`). |
 | `install_tailscale.bat` | Tailscale 복구 설치(없을 때만). PC 에 둔 파일 → 공식 배포(이 기기 종류 MSI·작은 exe, 해시·서명 확인; 리눅스는 배포 페이지의 배포판별 저장소 레시피 → install.sh → 정적) → winget → 저장소 내장 설치기. **모든 스크립트**가 같은 단계(`_ts_step.bat`)를 부름 — 사람이 실행하는 것은 UAC 가능, 예약 실행은 `--unattended`(관리자일 때만, 작업이 끝난 뒤, 종료 코드 보존). 녹화·중계 중이면 미룸. `update`·`activity_host` 는 제외. `python -m syncnote.stream.ts_install --catalog` 로 운영체제별 설치법 보기. |
 | `transcribe_queue.bat` | 밀린 전사를 한 번에(충전기에 꽂고). |
 | `eclass_probe.bat` | eClass 화면 구조가 바뀌어 수집이 안 될 때. 결과는 데이터 폴더 `state\probe`. |

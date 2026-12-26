@@ -1062,9 +1062,9 @@ server = "builtin"
 # 아무 일도 일어나지 않으므로, 켜 두어도 손해가 없습니다.
 #
 # ※ 노출 주의 — 이걸 켜고 시간표를 채우면, 수업 시간마다 교실 소리가 자동으로 나갑니다.
-#   아래 [stream.tailscale] mode 기본값 "funnel" 은 **링크만 있으면 누구나** 들을 수 있는
-#   공개 주소입니다(URL 의 토큰이 유일한 열쇠). 게다가 [stream.issue] enabled 가 기본
-#   true 라 그 링크가 GitHub 이슈로 자동 게시됩니다.
+#   아래 [stream.tailscale] mode 기본값 "funnel" 은 인터넷 어디서나 닿는 주소이고,
+#   [stream.issue] enabled 가 기본 true 라 그 주소가 GitHub 이슈로 자동 게시됩니다.
+#   들으려면 로그인해야 하지만(아래 auth), 로그인 화면 자체는 누구나 볼 수 있습니다.
 #     - tailnet 안에서만 듣게 하려면      [stream.tailscale] mode = "serve"
 #     - 링크 자동 게시를 끄려면            [stream.issue] enabled = false
 #     - 송출 자체를 끄려면                 schedule_enabled = false
@@ -1134,8 +1134,16 @@ max_listeners = 0
 # (송출은 계속, 그 청취자는 다시 접속하면 됨).
 client_buffer_kb = 2048
 
-# 접속 토큰. 링크 끝에 ?t=.. 로 붙습니다. 링크(토큰)를 받은 사람만 듣게 합니다.
-# Tailscale 이 켜져 있고 funnel(기본)이면 끌 수 없습니다(설정 오류).
+# 듣는 사람을 확인하는 방법. 가능한 값:
+# "login" : 학번·비밀번호로 로그인. 이 PC 에 저장된 eClass 학번·비밀번호와 같아야 합니다
+#           (scripts\set_password.bat). 링크에 비밀이 없어 public 저장소 이슈에도 올립니다.
+#           다른 사람의 학교 비밀번호로는 들어갈 수 없습니다.   [기본]
+# "token" : 링크의 접속 토큰(아래 require_token). 링크를 받은 사람은 누구나 듣습니다.
+#           VLC 처럼 로그인 화면이 없는 프로그램으로 들을 때만 쓰세요.
+# 서버가 icecast 면 무시됩니다.
+auth = "login"
+# 접속 토큰. auth = "token" 일 때만 씁니다. 링크 끝에 ?t=.. 로 붙고, 받은 사람만 듣게 합니다.
+# auth = "token" 이고 Tailscale 이 켜져 있고 funnel(기본)이면 끌 수 없습니다(설정 오류).
 # 서버가 icecast 면 무시됩니다.
 #   true  = 켬 — 링크의 토큰이 맞는 사람만 들을 수 있습니다   [기본]
 #   false = 끔 — 주소만 알면 누구나 들을 수 있습니다
@@ -1208,7 +1216,7 @@ fallback_default_device = true
 enabled = true
 # 링크를 여는 방식. 가능한 값:
 # "funnel" : tailscale funnel 로 HTTPS 링크를 엶. 듣는 사람은 Tailscale 앱이
-#            없어도 링크(?t=토큰)만 있으면 들음. 토큰이 필수이고 server = "builtin" 만.   [기본]
+#            없어도 브라우저로 들음. 로그인(또는 토큰)이 필수이고 server = "builtin" 만.   [기본]
 # "serve"  : tailnet 안에만 HTTPS 로 (tailscale serve). 듣는 사람도 Tailscale 앱 필요
 # "direct" : 이 기기의 Tailscale IP 에 HTTP 로 직접. 방화벽 허용이 필요할 수 있음
 # serve/funnel 은 MagicDNS 이름이 있어야 합니다(관리 콘솔에서 MagicDNS·HTTPS 인증서 켜기).
@@ -1304,14 +1312,39 @@ close_on_stop   = true
 #   true  = 켬 — 같은 링크로 열린 이슈가 있으면 새로 만들지 않고 그 이슈를 이어 씁니다   [기본]
 #   false = 끔 — 매번 새 이슈를 만듭니다
 dedupe = true
-# 올리기 전에 저장소가 private 이고 이슈가 켜져 있는지 확인
-#   true  = 켬 — 공개(public) 저장소에는 이슈를 올리지 않습니다   [기본]
+# 토큰이 든 링크를 올리기 전에 저장소가 private 인지 확인. auth = "token" 일 때만 씁니다.
+# auth = "login" 의 링크에는 비밀이 없어 public 저장소에도 올립니다(tailnet·PC 이름은 뺌).
+#   true  = 켬 — 공개(public) 저장소에는 토큰이 든 링크를 올리지 않습니다   [기본]
 #   false = 끔 — 공개 저장소인지 확인하지 않고 올립니다(공개면 링크·토큰이 드러남)
 require_private_repo = true
 # 롤백으로 복구할 때마다 이슈에 댓글
 #   true  = 켬 — 송출을 복구할 때마다 이슈에 '같은 링크로 다시 연결하세요' 댓글을 남깁니다
 #   false = 끔 — 송출을 복구할 때 댓글을 남기지 않습니다   [기본]
 comment_on_rollback = false
+
+[stream.screen]
+# 소리와 함께 이 PC 의 화면도 중계할지. 녹화와 따로 돌고, 녹화 중에도 됩니다.
+# 로그인한 사람이 보고 있을 때만 화면을 잡습니다. auth = "login" 일 때만 켤 수 있습니다.
+# 화면에 뜨는 것(메일, 이름, 메신저)이 그대로 나갑니다. 시간표 송출(schedule_enabled)에도 적용됩니다.
+#   true  = 켬 — 중계 페이지에서 소리와 화면을 같이 봅니다
+#   false = 끔 — 소리만 보냅니다   [기본]
+enabled = false
+# 초당 장면 수(1~30). 슬라이드·판서는 5 면 충분합니다. 높일수록 CPU·데이터↑
+fps = 5
+# 가로 크기(픽셀). 이보다 큰 화면은 줄이고, 작은 화면은 그대로 둡니다. 0 = 줄이지 않음
+width = 1280
+# 그림 품질(2~31). 작을수록 선명하고 데이터↑
+quality = 6
+# 중계할 화면. 0 = 모든 화면을 이어 붙임   [기본], 1 = 주 모니터, 2 부터는 왼쪽 순서
+monitor = 0
+# 이 제목의 창만 중계. 비우면 monitor 대로. 적으면 monitor 는 무시합니다.
+window_title = ""
+# 마우스 포인터를 같이 보낼지
+#   true  = 켬 — 마우스 포인터도 보입니다   [기본]
+#   false = 끔 — 마우스 포인터를 숨깁니다
+draw_mouse = true
+# 동시에 볼 수 있는 접속 수. 넘으면 새 접속은 거절. 0 = 무제한
+max_viewers = 3
 
 
 # =====================================================================
