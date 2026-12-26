@@ -10,8 +10,6 @@ import sys
 import threading
 from pathlib import Path
 
-import yaml
-
 from syncnote.admin_server import checks, core, notify
 from syncnote.admin_server.gate import Gatekeeper
 
@@ -95,20 +93,24 @@ def test_core_alarm_calls_the_notifier_once():
 # ---------------------------------------------------------------------------
 # 워크플로
 # ---------------------------------------------------------------------------
-def _wf():
-    return yaml.safe_load(WF.read_text(encoding="utf-8"))
+def _wf() -> str:
+    """PyYAML 은 CI 에 없으므로 글로 봅니다."""
+    return WF.read_text(encoding="utf-8").replace(chr(13) + chr(10), chr(10))   # Windows CI 는 CRLF 로 받음
 
 
 def _script() -> str:
-    text = WF.read_text(encoding="utf-8")
+    text = _wf()
     body = text[text.index("python3 - <<'PY'"):].splitlines()[1:]
     return "\n".join(ln[10:] for ln in body[:body.index("          PY")])
 
 
 def test_workflow_listens_for_the_event_with_no_permissions():
-    d = _wf()
-    assert d[True]["repository_dispatch"]["types"] == [notify.EVENT] and d["permissions"] == {"contents": "read"}
-    run = next(st["run"] for st in d["jobs"]["mail"]["steps"] if st.get("name") == "owner 에게 메일")
+    text = _wf()
+    nl2 = chr(10)
+    assert "on:" + nl2 + "  repository_dispatch:" + nl2 + "    types: [" + notify.EVENT + "]" in text
+    assert nl2 + "permissions:" + nl2 + "  contents: read" in text
+    run = text[text.index("- name: owner 에게 메일"):]
+    run = run[run.index("run: |"):]
     assert "${{" not in run, "값은 env 로만(스크립트에 끼워 넣지 않음 — 주입 방지)"
     kinds = re.search(r"kinds = (\{[^}]*\})", _script()).group(1)
     assert set(ast.literal_eval(kinds)) == set(notify.KINDS)
