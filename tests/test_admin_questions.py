@@ -1,4 +1,4 @@
-"""보안 질문 목록(예시 600 + 내가 더한 것)과 고르는 창."""
+"""보안 질문 목록(예시 619 + 내가 더한 것)과 고르는 창."""
 
 from __future__ import annotations
 
@@ -10,9 +10,9 @@ from syncnote.admin_server import questions as Q
 from syncnote.admin_server import recovery as R
 
 
-def test_there_are_600_different_usable_examples():
-    assert [len(v) for v in Q.THEMES.values()] == [300, 100, 100, 100]
-    assert len(Q.EXAMPLES) == 600 == len({R.norm_answer(q) for q in Q.EXAMPLES})
+def test_there_are_619_different_usable_examples():
+    assert [len(v) for v in Q.THEMES.values()] == [315, 100, 103, 101]
+    assert len(Q.EXAMPLES) == 619 == len({R.norm_answer(q) for q in Q.EXAMPLES})
     for q in Q.EXAMPLES:
         assert R.norm_question(q) == q and q.endswith("?") and not R.why_bad_question(q)
 
@@ -25,14 +25,14 @@ def test_drawing_has_no_repeats_and_changes_each_time():
 
 def test_own_questions_are_kept_listed_first_and_checked(tmp_path):
     b = Q.Book(tmp_path / "x")
-    assert b.own() == [] and len(b.all()) == 600
+    assert b.own() == [] and len(b.all()) == 619
     assert b.add("  첫  자취방에서 본\n벌레는? ") == "" == b.add("첫 자취방에서 본 벌레는?")
     assert b.add("?!") and b.add("") and b.add(Q.EXAMPLES[0]) == ""
     assert Q.Book(tmp_path / "x").own() == ["첫 자취방에서 본 벌레는?"]
-    assert b.all()[0] == "첫 자취방에서 본 벌레는?" and len(b.all()) == 601
+    assert b.all()[0] == "첫 자취방에서 본 벌레는?" and len(b.all()) == 620
     for bad in ("{", '{"a":1}', '[1, null, "", "  "]'):
         b.path.write_text(bad, encoding="utf-8")
-        assert b.own() == [] and len(b.all()) == 600
+        assert b.own() == [] and len(b.all()) == 619
     b.path.write_text(json.dumps([f"직접 쓴 질문 {n}" for n in range(Q.MOST_OWN)]), encoding="utf-8")
     assert "까지" in b.add("하나 더 넣는 질문") and len(b.own()) == Q.MOST_OWN
 
@@ -69,12 +69,12 @@ def win(monkeypatch):
     return recovery_window
 
 
-def test_window_opens_with_five_random_questions_and_600_to_pick_from(win, tmp_path):
+def test_window_opens_with_five_random_questions_and_619_to_pick_from(win, tmp_path):
     d = win.make_choose(Q.Book(tmp_path))
     qs = [r.question() for r in d.rows]
     assert len(set(qs)) == 5 and set(qs) <= set(Q.EXAMPLES)
     c = d.rows[0].combo
-    assert c.count() == 600 and c.isEditable()
+    assert c.count() == 619 and c.isEditable()
     assert win.make_choose(Q.Book(tmp_path)).rows[0].combo.itemText(0) != c.itemText(0) or c.count() == 1
 
 
@@ -85,7 +85,7 @@ def test_adding_my_sentence_puts_it_in_every_list_and_keeps_answers(win, tmp_pat
     d.rows[1].answer.setText("쓰던 답")
     d.mine.setText("첫 자취방에서 본 벌레는?")
     d.add_btn.click()
-    assert all(r.combo.itemText(0) == "첫 자취방에서 본 벌레는?" and r.combo.count() == 601 for r in d.rows)
+    assert all(r.combo.itemText(0) == "첫 자취방에서 본 벌레는?" and r.combo.count() == 620 for r in d.rows)
     assert [r.question() for r in d.rows] == before and d.rows[1].answer.text() == "쓰던 답" and not d.mine.text()
     d.mine.setText("?")
     d.add_btn.click()
@@ -106,7 +106,7 @@ def test_a_theme_narrows_the_list_but_keeps_choices(win, tmp_path):
     d.rows[1].again.click()
     assert d.rows[1].question() in items
     d.theme.setCurrentIndex(0)
-    assert d.rows[0].combo.count() == 601
+    assert d.rows[0].combo.count() == 620
 
 
 def test_saving_checks_every_row_and_keeps_typed_questions(win, tmp_path):
