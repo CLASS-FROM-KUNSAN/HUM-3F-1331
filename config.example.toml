@@ -1805,7 +1805,7 @@ min_age_hours = 24
 #   http://<이 PC 의 태일넷 IP>:<port> — 같은 tailnet 기기에서만 열립니다.
 #   들어가려면 ① 이 기기(Tailscale 목록과 자동 대조) ② 학번·비밀번호(이 PC 에 저장된 eClass 값)
 #   ③ 이 PC 의 Windows 사용자명·비밀번호(비밀번호 없는 계정은 비움) 세 게이트를 지나야 합니다.
-#   publish_link = true 면 접속 링크를 [github] 저장소 설명란에 올리고 바뀌면 고칩니다
+#   publish_link = true 면 접속 링크를 아래 repo 저장소 설명란에 올리고 바뀌면 고칩니다
 #   (100.x 주소는 망 밖에서 열리지 않지만, 공개 저장소면 기기 이름은 보입니다).
 [admin_server]
 # 관리 서버를 띄울지(작업 스케줄러 AdminServer 가 로그온 때 띄움)
@@ -1819,8 +1819,13 @@ port = 8765                  # 태일넷 IP 의 이 포트에 엶(이미 쓰이�
 https = false
 allowed_devices = []         # 비우면 같은 tailnet 의 모든 기기. 예: ["my-phone", "my-laptop"]
 session_idle_minutes = 30    # 이만큼 아무것도 안 하면 게이트부터 다시(절대 8시간)
+# 관리 서버가 쓸 저장소 "owner/repo" — 승인 코드를 올릴 곳, 소유자 확인, 접속 링크. 하나만 적습니다.
+# 비우면 [github] owner/repo. [github] 는 녹화를 올리는 곳이라, 거기가 비공개거나 자주 바뀌면 여기에 따로 적으세요.
+# 공개 저장소여야 승인 코드를 올릴 수 있고, 그 저장소의 관리자가 위험한 작업을 승인할 수 있습니다.
+# 모양이 틀리면 [github] 로 넘어가지 않고 위험한 작업을 막습니다.
+repo = ""
 # 접속 링크 게시
-#   true  = 켬 — [github] 저장소 설명란에 링크를 올리고 바뀌면 고침 [기본]
+#   true  = 켬 — 위 repo 저장소 설명란에 링크를 올리고 바뀌면 고침 [기본]
 #   false = 끔 — 올리지 않음
 publish_link = true
 

@@ -30,7 +30,7 @@ class DeviceResult:
     ok: bool
     ip: str
     name: str = ""
-    reason: str = ""          # not_tailnet | unknown_device | tailscale_down
+    reason: str = ""          # not_tailnet | unknown_device | tailscale_down | blocked
 
     def public(self) -> dict:
         d = {"ok": self.ok, "ip": self.ip}

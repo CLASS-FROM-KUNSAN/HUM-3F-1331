@@ -22,6 +22,7 @@ from pathlib import Path
 from ..alfred import admin_gui as ag
 from ..incidents import redact
 from ..logging_setup import get as get_logger
+from . import errors
 
 log = get_logger("admin_server.apps")
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -33,13 +34,18 @@ TITLES = {"login": "로그인 · 세션 저장", "verify": "세션 점검", "sec
 
 
 class AppError(Exception):
-    def __init__(self, code: int, error: str, message: str) -> None:
-        super().__init__(message)
-        self.code, self.error, self.message = code, error, message
+    """작업·시간표의 실패. 상태 번호와 제목은 errors.py 가 정하고, 할 일이 때마다 다를 때만 todo 를 적음."""
+
+    def __init__(self, error: str, todo: str = "") -> None:
+        self.error = error
+        self.code, body = errors.make(error, todo)
+        self.message = f"{body['title']}. {body['message']}"      # 혼자 보일 때(활동 기록·홈 카드)
+        self.todo = body["message"]
+        super().__init__(self.message)
 
 
 def needs_approval(action: str, opts: dict) -> bool:
-    """승인 키가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
+    """승인 코드가 필요한 작업인가. 모호하면 필요하다고 봅니다."""
     if action in ("cloud", "upload"):
         return opts.get("dry_run") is not True
     return action not in ("verify", "doctor")
@@ -48,7 +54,7 @@ def needs_approval(action: str, opts: dict) -> bool:
 def _int(opts: dict, key: str, lo: int, hi: int, default: int) -> int:
     v = opts.get(key, default)
     if isinstance(v, bool) or not isinstance(v, int) or not lo <= v <= hi:
-        raise AppError(400, "bad_value", f"{key} 는 {lo}~{hi} 사이의 정수여야 합니다.")
+        raise AppError("bad_value", f"{key} 는 {lo}~{hi} 사이의 정수여야 합니다.")
     return v
 
 
@@ -81,6 +87,7 @@ class AlfredRunner:
         self._proc = None
         self._action = ""
         self._stopping = False
+        self._started = 0.0
         self._done: set[int] = set()
         self._failed: int | None = None
         self._verified_sig: str | None = None        # 점검을 통과한 세션 파일의 지문
@@ -114,6 +121,7 @@ class AlfredRunner:
                 done |= {2} | ({3} & self._done)
             return {"running": TITLES.get(self._action, "") if running else "",
                     "running_step": STEP_OF.get(self._action) if running else None,
+                    "elapsed": int(time.monotonic() - self._started) if running else 0,
                     "session": sig is not None, "verified": verified, "done": sorted(done),
                     "failed": self._failed, "next": ag.next_step(done), "repo": ctx.repo,
                     "expect_ready": ctx.expect_ready, "seq": self._seq,
@@ -124,7 +132,7 @@ class AlfredRunner:
         if action == "login":
             profile = opts.get("profile", "Default")
             if not isinstance(profile, str) or not _PROFILE.fullmatch(profile) or ".." in profile:
-                raise AppError(400, "bad_value", "Chrome 프로필 이름을 확인하세요.")
+                raise AppError("bad_value", "Chrome 프로필 이름을 확인하세요.")
             return ag.alfred_argv("login", copy_profile=opts.get("copy_profile") is not False,
                                   chrome_profile=profile, wait=_int(opts, "wait", 10, 600, 45), **base)
         if action == "verify":
@@ -134,25 +142,33 @@ class AlfredRunner:
         if action == "upload":
             return ag.alfred_argv("upload", dry_run=opts.get("dry_run") is True, **base)
         if not ctx.repo:
-            raise AppError(409, "no_repo", "레포가 설정되지 않았습니다. 서버 PC의 설정 편집기에서 채우세요.")
+            raise AppError("no_repo")
         if action == "secret":
             return ag.alfred_argv("session-secret", repo=ctx.repo, **base)
         return ag.gh_workflow_argv(ctx.repo, _int(opts, "minutes", 1, 350, 2), opts.get("dry_run") is True)
 
-    def run(self, action: str, opts: dict, *, device: str = "", ip: str = "") -> None:
+    def validate(self, action: str, opts: dict) -> None:
+        """실행하지 않고 작업·인자만 검사(승인을 묻기 전에 — 틀린 요청에 승인 코드를 쓰지 않게)."""
         if action not in TITLES:
-            raise AppError(404, "unknown_action", "없는 작업입니다.")
+            raise AppError("unknown_action")
+        if not isinstance(opts, dict):
+            raise AppError("bad_value", "요청 형식이 올바르지 않습니다. 화면을 새로 고친 뒤 다시 하세요.")
+        self._argv(action, opts, self._context())
+
+    def run(self, action: str, opts: dict, *, device: str = "", ip: str = "", ref: str = "") -> None:
+        if action not in TITLES:
+            raise AppError("unknown_action")
         ctx = self._context()
         sig = self._sig(ctx.session)
         with self._lock:
             if self._proc is not None:
-                raise AppError(409, "busy", f"{TITLES[self._action]} 작업이 실행 중입니다.")
+                raise AppError("busy", f"{TITLES[self._action]} 작업이 끝난 뒤 다시 하세요.")
             if action in ("verify", "secret") and sig is None:
-                raise AppError(409, "no_session", "저장된 세션이 없습니다. 1단계부터 하세요.")
+                raise AppError("no_session")
             if action == "verify" and not ctx.expect_ready:
-                raise AppError(409, "no_expect", "기대 계정과 기기가 설정되지 않아 점검할 수 없습니다.")
+                raise AppError("no_expect")
             if action == "secret" and sig != self._verified_sig:
-                raise AppError(409, "not_verified", "이 세션은 점검을 통과하지 않았습니다. 2단계를 먼저 하세요.")
+                raise AppError("not_verified")
             argv = self._argv(action, opts, ctx)
             step = STEP_OF.get(action)
             if step:
@@ -169,12 +185,14 @@ class AlfredRunner:
                 self._failed = step
                 self._say(f"  → 실행하지 못했습니다: {exc.strerror or exc}")
                 self._audit(TITLES[action], device=device, ip=ip, ok=False, detail="실행 실패")
-                raise AppError(500, "spawn", "서버 PC에서 작업을 시작하지 못했습니다. 로그를 확인하세요.") from exc
+                raise AppError("spawn") from exc
             self._proc, self._action, self._stopping = proc, action, False
+            self._started = time.monotonic()
         self._audit(TITLES[action], device=device, ip=ip, detail="시작")
-        threading.Thread(target=self._watch, args=(proc, action, step, sig, ctx, device, ip), daemon=True).start()
+        threading.Thread(target=self._watch, args=(proc, action, step, sig, ctx, device, ip, ref),
+                         daemon=True).start()
 
-    def _watch(self, proc, action, step, sig, ctx, device, ip) -> None:
+    def _watch(self, proc, action, step, sig, ctx, device, ip, ref) -> None:
         t0 = time.monotonic()
         try:
             for line in proc.stdout:
@@ -197,7 +215,7 @@ class AlfredRunner:
             word = "중지됨" if self._stopping else "완료" if ok else "실패"
             self._say(f"  → {word} (코드 {code}, {time.monotonic() - t0:.1f}초)")
             self._proc, self._action = None, ""
-        self._audit(TITLES[action], device=device, ip=ip, ok=ok, detail=word)
+        self._audit(TITLES[action], device=device, ip=ip, ok=ok, detail=word, ref=ref)
 
     def stop(self) -> None:
         with self._lock:
@@ -222,7 +240,7 @@ _TEXT_FIELDS = ("name", "start", "end", "professor", "room", "color", "language"
 
 def _text(v, what: str) -> str:
     if not isinstance(v, str) or len(v) > MAX_TEXT or any(ord(c) < 32 or ord(c) == 127 for c in v):
-        raise AppError(400, "bad_value", f"{what} 값을 확인하세요({MAX_TEXT}자까지, 줄바꿈 없이).")
+        raise AppError("bad_value", f"{what} 값을 확인하세요({MAX_TEXT}자까지, 줄바꿈 없이).")
     return v.strip()
 
 
@@ -232,11 +250,11 @@ def parse_timetable(data: dict):
 
     rows, hols = data.get("courses"), data.get("holidays")
     if not isinstance(rows, list) or not isinstance(hols, list) or len(rows) > MAX_COURSES or len(hols) > MAX_HOLIDAYS:
-        raise AppError(400, "bad_value", "시간표 형식이 올바르지 않습니다.")
+        raise AppError("bad_value", "시간표 형식이 올바르지 않습니다.")
     courses = []
     for r in rows:
         if not isinstance(r, dict) or not isinstance(r.get("days"), list) or len(r["days"]) > 7:
-            raise AppError(400, "bad_value", "수업 형식이 올바르지 않습니다.")
+            raise AppError("bad_value", "수업 형식이 올바르지 않습니다.")
         f = {k: _text(r.get(k, ""), k) for k in _TEXT_FIELDS}
         f["color"] = f["color"] or M.DEFAULT_COLOR
         courses.append(M.Course(days=[_text(d, "요일") for d in r["days"]], **f))
@@ -245,11 +263,11 @@ def parse_timetable(data: dict):
         try:
             holidays.append(M.Holiday(date.fromisoformat(h["day"]), _text(h.get("name", ""), "휴일 이름")))
         except (TypeError, KeyError, ValueError, AttributeError) as exc:
-            raise AppError(400, "bad_value", "휴일 날짜를 확인하세요.") from exc
+            raise AppError("bad_value", "휴일 날짜를 확인하세요.") from exc
     tt = M.Timetable(courses, holidays)
     bad = tt.problems()
     if bad:
-        raise AppError(400, "invalid", " / ".join(bad[:3]))
+        raise AppError("invalid", " / ".join(bad[:3]))
     return tt
 
 
@@ -268,7 +286,7 @@ class TimetableStore:
         try:
             return M.saved_rows(self._path())
         except (ValueError, OSError) as exc:             # 깨진 TOML(누가 고치는 중일 수 있음)
-            raise AppError(409, "broken", "config.toml 을 읽을 수 없습니다. 서버 PC에서 파일을 확인하세요.") from exc
+            raise AppError("broken") from exc
 
     def read(self, *, count: int = 4) -> dict:
         from ..timetable import model as M
@@ -278,7 +296,7 @@ class TimetableStore:
             tt = M.Timetable.from_rows(rows, hrows)
             up = M.upcoming(rows, hrows, count=count)
         except (ValueError, KeyError, TypeError) as exc:
-            raise AppError(409, "broken", "시간표에 읽을 수 없는 행이 있습니다. 서버 PC의 편집기에서 고치세요.") from exc
+            raise AppError("broken", "읽을 수 없는 행이 있습니다. 서버 PC의 편집기에서 고치세요.") from exc
         d = M.as_dict(tt)
         d.update(base=self._base(rows, hrows), palette=list(M.PALETTE),
                  upcoming=[{"start": u.start.isoformat(timespec="minutes"), "end": u.end.isoformat(timespec="minutes"),
@@ -292,11 +310,11 @@ class TimetableStore:
         tt = parse_timetable(data)
         with self._lock:
             if data.get("base") != self._base(*self._rows()):
-                raise AppError(409, "conflict", "그사이 다른 곳에서 시간표가 바뀌었습니다.")
+                raise AppError("conflict")
             try:
                 M.save(self._path(), tt)
             except (OSError, ValueError) as exc:
-                raise AppError(500, "save", "저장하지 못했습니다. 서버 PC의 config.toml 이 열려 있는지 확인하세요.") from exc
+                raise AppError("save") from exc
         return self.read()
 
 

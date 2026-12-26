@@ -538,7 +538,8 @@ def test_recording_and_gui_scripts_do_not_force_uac(name):
 HAND_RUN = ("setup", "doctor", "timetable_edit", "set_password", "devices", "record_now",
             "stream_now", "transcribe_queue", "eclass_probe", "open_data_folder", "install_ffmpeg",
             "audio_check", "release", "alfred_admin", "install_vault", "install_tailscale", "show_timetable",
-            "vault_test_make", "vault_test_clean", "vault_rescue")
+            "vault_test_make", "vault_test_clean", "vault_rescue", "admin_unlock", "admin_audit",
+            "admin_totp_reset")
 SCHEDULED = ("record_schedule", "record_watch", "record_guard", "eclass_sync", "transcribe_run",
              "remote_ops", "update", "home_backup", "home_prune", "record_audio", "stream_schedule",
              "activity_host", "admin_server")

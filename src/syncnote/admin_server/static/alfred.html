@@ -6,38 +6,61 @@
 <meta name="robots" content="noindex">
 <meta name="color-scheme" content="dark">
 <title>Alfred 관리 · sync-note</title>
-<link rel="stylesheet" href="/static/gate.css">
-<link rel="stylesheet" href="/static/app.css">
+<link rel="stylesheet" href="/static/tokens.css">
+<link rel="stylesheet" href="/static/ui.css">
 </head>
 <body>
-<main class="wide">
-  <header class="top"><a class="back" href="/">‹ 홈</a><div class="t"><h1>Alfred 관리</h1><p class="server" id="server"></p></div><span class="pill" id="pill" role="status">확인 중…</span></header>
-  <p class="note bad" id="msg" role="alert" hidden></p>
-  <p class="note" id="sess">세션 상태를 읽는 중…</p>
-  <ol aria-label="Alfred 운영 순서">
-    <li class="gate step" id="s1"><span class="badge" aria-hidden="true">1</span>
-      <div class="ttl"><h2>로그인 · 세션 저장</h2><span class="tag">승인 필요</span></div>
-      <div class="body"><p>서버 PC 화면에 Chrome이 열립니다. 그 PC 앞에 있을 때만 쓰세요.</p><div class="opts"><div class="f"><label for="profile">Chrome 프로필</label><input id="profile" value="Default" autocomplete="off" spellcheck="false"></div><div class="f"><label for="wait">로그인 대기(초)</label><input id="wait" type="number" inputmode="numeric" min="10" max="600" value="45"></div><label class="chk"><input type="checkbox" id="copy" checked>Chrome 안 닫고 복사</label></div></div>
-      <button type="button" class="btn" data-act="login">로그인 창 열기</button></li>
-    <li class="gate step" id="s2"><span class="badge" aria-hidden="true">2</span>
-      <div class="ttl"><h2>세션 점검</h2></div>
-      <div class="body"><p>저장된 세션이 설정한 계정·기기와 정확히 같은지 봅니다. <span id="expect"></span></p></div>
-      <button type="button" class="btn" data-act="verify">세션 점검</button></li>
-    <li class="gate step" id="s3"><span class="badge" aria-hidden="true">3</span>
-      <div class="ttl"><h2>GitHub 시크릿 업로드</h2><span class="tag">승인 필요</span></div>
-      <div class="body"><p>점검을 통과한 세션을 GitHub에 올립니다. 값은 화면에 나오지 않습니다.</p></div>
-      <button type="button" class="btn" data-act="secret">시크릿 업로드</button></li>
-    <li class="gate step" id="s4"><span class="badge" aria-hidden="true">4</span>
-      <div class="ttl"><h2>클라우드 녹화 실행</h2><span class="tag" id="cloud-tag">승인 필요</span></div>
-      <div class="body"><p><span id="cloud-desc"></span></p><div class="opts"><div class="f"><label for="minutes">녹화 길이(분)</label><input id="minutes" type="number" inputmode="numeric" min="1" max="350" value="2"></div><label class="chk"><input type="checkbox" id="dry" checked>dry-run (업로드 안 함)</label></div></div>
-      <button type="button" class="btn" data-act="cloud">시험 녹화 실행</button></li>
+<main class="page">
+  <noscript><p class="note" data-tone="bad"><span>이 화면은 JavaScript가 있어야 합니다. 브라우저 설정에서 켠 뒤 새로 고치세요.</span></p></noscript>
+  <div class="stack">
+    <header class="top"><a class="back" href="/">‹ 홈</a><div><h1>Alfred 관리</h1><p class="sub" id="server"></p></div><span class="status" id="status" role="status">읽는 중…</span></header>
+    <div class="note" id="msg" role="alert" hidden></div>
+    <p class="note" id="approval" data-tone="info" hidden><span></span></p>
+    <p class="note" id="sess"><span>세션 상태를 읽는 중…</span></p>
+  </div>
+  <ol class="steps" aria-label="Alfred 운영 순서">
+    <li class="step" id="s1" data-state="todo">
+      <h2><button type="button" class="step-head" aria-expanded="false" aria-controls="b1"><span class="badge" aria-hidden="true">1</span><span class="step-name">로그인 · 세션 저장<span class="tag" data-tone="warn">승인 필요</span></span><span class="step-sum"></span></button></h2>
+      <div class="step-body acts" id="b1" hidden>
+        <div class="stack"><p class="sub">서버 PC 화면에 Chrome이 열립니다. 그 PC 앞에 있을 때만 쓰세요.</p>
+          <div class="inline"><div class="field"><label for="profile">Chrome 프로필</label><input id="profile" value="Default" autocomplete="off" spellcheck="false"></div><div class="field"><label for="wait">로그인 대기(초)</label><input id="wait" type="number" inputmode="numeric" min="10" max="600" value="45"></div><label class="check"><input type="checkbox" id="copy" checked>Chrome 안 닫고 복사</label></div>
+          <p class="sub" id="why1" hidden></p></div>
+        <button type="button" class="btn" data-act="login" aria-describedby="why1">로그인 창 열기</button>
+      </div></li>
+    <li class="step" id="s2" data-state="todo">
+      <h2><button type="button" class="step-head" aria-expanded="false" aria-controls="b2"><span class="badge" aria-hidden="true">2</span><span class="step-name">세션 점검</span><span class="step-sum"></span></button></h2>
+      <div class="step-body acts" id="b2" hidden>
+        <div class="stack"><p class="sub">저장된 세션이 설정한 계정·기기와 정확히 같은지 봅니다. 기대값은 서버 PC에서만 바꿀 수 있습니다.</p>
+          <p class="sub" id="why2" hidden></p></div>
+        <button type="button" class="btn" data-act="verify" aria-describedby="why2">세션 점검</button>
+      </div></li>
+    <li class="step" id="s3" data-state="todo">
+      <h2><button type="button" class="step-head" aria-expanded="false" aria-controls="b3"><span class="badge" aria-hidden="true">3</span><span class="step-name">시크릿 업로드<span class="tag" data-tone="warn">승인 필요</span></span><span class="step-sum"></span></button></h2>
+      <div class="step-body acts" id="b3" hidden>
+        <div class="stack"><p class="sub">점검을 통과한 세션을 GitHub에 올립니다. 값은 화면에 나오지 않습니다.</p>
+          <p class="sub" id="why3" hidden></p></div>
+        <button type="button" class="btn" data-act="secret" aria-describedby="why3">시크릿 업로드</button>
+      </div></li>
+    <li class="step" id="s4" data-state="todo">
+      <h2><button type="button" class="step-head" aria-expanded="false" aria-controls="b4"><span class="badge" aria-hidden="true">4</span><span class="step-name">클라우드 녹화<span class="tag" data-tone="warn" id="cloud-tag">승인 필요</span></span><span class="step-sum"></span></button></h2>
+      <div class="step-body acts" id="b4" hidden>
+        <div class="stack"><p class="sub"><span id="cloud-desc"></span></p>
+          <div class="inline"><div class="field"><label for="minutes">녹화 길이(분)</label><input id="minutes" type="number" inputmode="numeric" min="1" max="350" value="2"></div><label class="check"><input type="checkbox" id="dry" checked>dry-run (업로드 안 함)</label></div>
+          <p class="sub" id="why4" hidden></p></div>
+        <button type="button" class="btn" data-act="cloud" aria-describedby="why4">시험 녹화 실행</button>
+      </div></li>
   </ol>
-  <h3>도구</h3>
-  <div class="tools"><button type="button" class="btn" data-act="doctor">설정 점검</button><button type="button" class="btn" data-act="upload">조각 업로드 (시험)</button></div>
-  <p class="hint">라이브뷰와 설정 편집기는 서버 PC의 scripts\alfred_admin.bat 에서 엽니다.</p>
-  <div class="bar" id="log-bar"><h3>실행 로그</h3><button type="button" class="btn" id="stop" disabled>중지</button><button type="button" class="btn" id="copylog">복사</button></div>
-  <div class="log" id="log" tabindex="0" role="log" aria-label="실행 로그"></div>
+  <section class="stack">
+    <div class="section-head"><h3>실행 로그</h3><button type="button" class="btn btn-danger" id="stop" disabled>중지</button><button type="button" class="btn" id="copylog">복사</button></div>
+    <div class="log" id="log" tabindex="0" role="log" aria-label="실행 로그"></div>
+  </section>
+  <section class="stack">
+    <div class="section-head"><h3>도구</h3></div>
+    <div class="btn-row"><button type="button" class="btn" data-act="doctor">설정 점검</button><button type="button" class="btn" data-act="upload">조각 업로드 (시험)</button></div>
+    <p class="sub">조각 업로드는 4단계의 dry-run을 따릅니다. 라이브뷰와 설정 편집기는 서버 PC의 scripts\alfred_admin.bat 에서 엽니다.</p>
+  </section>
 </main>
+<script src="/static/net.js" defer></script>
 <script src="/static/common.js" defer></script>
 <script src="/static/alfred.js" defer></script>
 </body>

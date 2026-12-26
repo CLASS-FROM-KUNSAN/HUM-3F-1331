@@ -3,9 +3,9 @@
 const D=["mon","tue","wed","thu","fri","sat","sun"],K="월화수목금토일",PX=0.9;
 let T=null,saved="",editing=-1;
 const mins=t=>{const [h,m]=t.split(":");return h*60+ +m};
-const msg=t=>{$("#msg").textContent=t||"";$("#msg").hidden=!t};
 const snap=()=>JSON.stringify([T.courses,T.holidays]);
 const dirty=()=>T&&snap()!==saved;
+net.hold=()=>!!dirty();          // 고친 것이 있으면 접속이 끝나도 화면을 떠나지 않음
 function clashes(){
   const out=[];
   D.forEach((d,i)=>{const c=T.courses.filter(x=>x.days.includes(d)).sort((a,b)=>mins(a.start)-mins(b.start));
@@ -24,13 +24,13 @@ function lanes(list){
 function draw(){
   const cl=clashes(),bad=new Set(cl.flatMap(x=>[x.d+T.courses.indexOf(x.a),x.d+T.courses.indexOf(x.b)]));
   $("#clash").hidden=!cl.length;
-  $("#clash").textContent=cl.length?"시간이 겹치는 수업: "+cl.slice(0,3).map(x=>`${K[x.i]}요일 ${x.a.name} · ${x.b.name}`).join(", ")+(cl.length>3?` 외 ${cl.length-3}건`:"")+". 녹화는 한 번에 하나만 됩니다.":"";
+  $("#clash").firstElementChild.textContent=cl.length?"시간이 겹치는 수업: "+cl.slice(0,3).map(x=>`${K[x.i]}요일 ${x.a.name} · ${x.b.name}`).join(", ")+(cl.length>3?` 외 ${cl.length-3}건`:"")+". 녹화는 한 번에 하나만 됩니다.":"";
   const all=T.courses.flatMap(c=>[mins(c.start),mins(c.end)]),h0=Math.min(9,Math.floor(Math.min(...all,540)/60)),h1=Math.max(18,Math.ceil(Math.max(...all,1080)/60));
   const n=T.courses.some(c=>c.days.includes("sun"))?7:T.courses.some(c=>c.days.includes("sat"))?6:5,today=(new Date().getDay()+6)%7,H=(h1-h0)*60*PX+16;
-  const g=$("#grid");g.style.gridTemplateColumns=`44px repeat(${n},minmax(0,1fr))`;
-  const kids=[el("div","dh c0")];
-  for(let i=0;i<n;i++)kids.push(el("div","dh"+(i===today?" today":""),K[i]+(i===today?" 오늘":"")));
-  const ax=el("div","col c0");ax.style.height=H+"px";
+  const g=$("#grid");g.style.gridTemplateColumns=`var(--axis) repeat(${n},minmax(0,1fr))`;
+  const kids=[el("div","dh")];
+  for(let i=0;i<n;i++){const h=el("div","dh",K[i]+(i===today?" 오늘":""));if(i===today)h.dataset.today="";kids.push(h)}
+  const ax=el("div","col");ax.style.height=H+"px";
   for(let h=h0;h<=h1;h++){const t=el("span","hh num",String(h).padStart(2,"0"));t.style.top=(h-h0)*60*PX+8+"px";ax.append(t)}
   kids.push(ax);
   const days=[];
@@ -38,26 +38,27 @@ function draw(){
     const list=T.courses.filter(c=>c.days.includes(D[i])).sort((a,b)=>mins(a.start)-mins(b.start)||mins(b.end)-mins(a.end));
     if(i<n){const col=el("div","col"),pos=lanes(list);
       for(let h=h0;h<=h1;h++){const r=el("div","hr");r.style.top=(h-h0)*60*PX+8+"px";col.append(r)}
-      list.forEach(c=>{const k=T.courses.indexOf(c),b=el("button","cls"+(bad.has(D[i]+k)?" clash":"")),p=pos.get(c);b.type="button";
+      list.forEach(c=>{const k=T.courses.indexOf(c),b=el("button","cls"),p=pos.get(c);b.type="button";if(bad.has(D[i]+k))b.dataset.clash="";
         b.append(el("b","",c.name),el("span","num",`${c.start}~${c.end}`),el("span","",c.room?` ${c.room}`:""));
         b.style.cssText=`top:${(mins(c.start)-h0*60)*PX+8}px;height:${Math.max(24,(mins(c.end)-mins(c.start))*PX-2)}px;left:calc(${p.l/p.n*100}% + 2px);width:calc(${100/p.n}% - 4px);border-left-color:${c.color}`;
         b.addEventListener("click",()=>edit(k));col.append(b)});
       kids.push(col)}
-    if(list.length){days.push(el("h4","",K[i]+"요일"));list.forEach(c=>{const k=T.courses.indexOf(c),b=el("button"),x=el("span");b.type="button";b.style.borderLeftColor=c.color;
-      x.append(el("b","",c.name),el("small","",[c.room,c.professor].filter(Boolean).join(" · ")||"강의실 미정"));b.append(el("time","",`${c.start}~${c.end}`),x);b.addEventListener("click",()=>edit(k));days.push(b)})}
+    if(list.length){const box=el("div","day"),h=el("h4","",K[i]+"요일");if(i===today){const tg=el("span","tag","오늘");tg.dataset.tone="info";h.append(tg)}box.append(h);days.push(box);list.forEach(c=>{const k=T.courses.indexOf(c),b=el("button","lesson"),x=el("span");b.type="button";b.style.borderLeftColor=c.color;
+      x.append(el("b","",c.name),el("small","",[c.room,c.professor].filter(Boolean).join(" · ")||"강의실 미정"));b.append(el("time","num",`${c.start}~${c.end}`),x);if(bad.has(D[i]+k)){const tg=el("span","tag","겹침");tg.dataset.tone="warn";b.append(tg)}b.addEventListener("click",()=>edit(k));box.append(b)})}
   }
-  g.replaceChildren(...kids);$("#days").replaceChildren(...(days.length?days:[el("p","hint","등록된 수업이 없습니다.")]));
-  const nx=T.upcoming.map(u=>{const li=el("li"),d=new Date(u.start),gg=el("div","g",u.name);if(u.skipped!==null)gg.append(el("small","",`휴일이라 건너뜀${u.skipped?`: ${u.skipped}`:""}`));
+  g.replaceChildren(...kids);$("#days").replaceChildren(...(days.length?days:[el("p","sub","등록된 수업이 없습니다. 수업 추가로 시작하세요.")]));
+  const nx=T.upcoming.map(u=>{const li=el("li"),d=new Date(u.start),gg=el("div","",u.name);if(u.skipped!==null)gg.append(el("small","",`휴일이라 건너뜀${u.skipped?`: ${u.skipped}`:""}`));
     li.append(el("time","",`${d.getMonth()+1}/${d.getDate()}(${K[(d.getDay()+6)%7]}) ${u.start.slice(11,16)}~${u.end.slice(11,16)}`),gg);return li});
-  $("#next").replaceChildren(...(nx.length?nx:[el("li","","예정된 녹화가 없습니다.")]));
-  const hs=T.holidays.map((h,i)=>{const li=el("li"),b=el("button","btn del","삭제");b.type="button";b.setAttribute("aria-label",`${h.day} ${h.name} 삭제`);b.addEventListener("click",()=>{T.holidays.splice(i,1);draw()});
-    li.append(el("time","",h.day),el("div","g",h.name||"이름 없음"),b);return li});
-  $("#hols").replaceChildren(...(hs.length?hs:[el("li","","등록된 휴일이 없습니다.")]));
+  $("#next").replaceChildren(...(nx.length?nx:[el("li","empty","예정된 녹화가 없습니다.")]));
+  const hs=T.holidays.map((h,i)=>{const li=el("li"),b=el("button","btn btn-danger","삭제");b.type="button";b.setAttribute("aria-label",`${h.day} ${h.name} 삭제`);b.addEventListener("click",()=>{T.holidays.splice(i,1);draw()});
+    li.append(el("time","",h.day),el("div","",h.name||"이름 없음"),b);return li});
+  $("#hols").replaceChildren(...(hs.length?hs:[el("li","empty","등록된 휴일이 없습니다.")]));
   $("#save").hidden=!dirty();
-  $("#pill").textContent=dirty()?"저장 안 됨":`수업 ${T.courses.length}개`;$("#pill").className="pill"+(dirty()?" run":"");
+  if(dirty())status("저장 안 됨","warn");else status(`수업 ${T.courses.length}개`,"ok");
 }
-function take(d){T=d;saved=snap();$("#server").textContent=d.server||$("#server").textContent;draw()}
-async function load(){const r=await call("/api/timetable");if(r.status===200){msg("");take(r.data)}else{msg(failText(r));$("#pill").textContent="읽지 못함";$("#pill").className="pill off";$("#add").disabled=$("#addhol").disabled=true}}
+function take(d){T=d;saved=snap();$("#server").textContent=d.server||$("#server").textContent;if("approved" in d)showApproval(d.approved);lock(false);draw()}
+function lock(v){$("#add").disabled=$("#addhol").disabled=v}
+async function load(){const r=await call("/api/timetable");if(r.ok){msg("");take(r.data)}else{msg(failText(r),["다시 읽기",load]);status("읽지 못함","bad");lock(true)}}
 const say=(id,t)=>{$(id).textContent=t;$(id).hidden=!t};
 function edit(i){
   editing=i;const c=i<0?{name:"",days:[],start:"09:00",end:"10:30",room:"",professor:"",course_id:"",language:"",color:T.palette[T.courses.length%T.palette.length]}:T.courses[i];
@@ -90,8 +91,8 @@ $("#dosave").addEventListener("click",async()=>{
   const r=await guarded("/api/timetable",{courses:T.courses,holidays:T.holidays,base:T.base},"시간표를 저장합니다. 자동 녹화가 이 시간표를 따릅니다.");
   b.disabled=false;b.textContent="저장";
   if(!r)return;
-  if(r.status===200)take(r.data);
-  else{msg(r.data.error==="conflict"?"그사이 다른 곳에서 시간표가 바뀌어 저장하지 않았습니다. 이 화면을 새로고침한 뒤 다시 고치세요.":failText(r));scrollTo({top:0})}
+  if(r.ok)take(r.data);
+  else{if(r.error==="conflict")msg("그사이 다른 곳에서 시간표가 바뀌어 저장하지 않았습니다. 최신 시간표를 불러오면 여기서 고친 내용은 사라집니다.",["최신 시간표 불러오기",load]);else msg(failText(r));scrollTo({top:0})}
 });
 addEventListener("beforeunload",e=>{if(dirty())e.preventDefault()});
 load();
